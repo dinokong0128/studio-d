@@ -9,7 +9,7 @@
   "scripts": {
     "api": "node apps/api/main.ts",
     "worker": "node apps/worker/main.ts",
-    "web": "node --env-file-if-exists=.env apps/web/node_modules/next/dist/bin/next dev apps/web -H 127.0.0.1",
+    "web": "pnpm --filter @studio/web dev",
     "migrate": "node packages/infrastructure/migrate.ts",
     "test": "node --test apps/api/*.test.ts",
     "lint": "biome lint apps/*/*.ts apps/web/app packages",
