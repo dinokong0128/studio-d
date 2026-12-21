@@ -3,14 +3,18 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "fastify": "^5",
     "@fastify/swagger": "^9",
-    "fastify-type-provider-zod": "^6",
-    "@studio/contracts": "workspace:*",
     "@studio/config": "workspace:*",
-    "@studio/infrastructure": "workspace:*"
+    "@studio/contracts": "workspace:*",
+    "@studio/infrastructure": "workspace:*",
+    "fastify": "^5",
+    "fastify-type-provider-zod": "^6"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
   }
 }
