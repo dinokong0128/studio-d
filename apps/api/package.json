@@ -1,0 +1,16 @@
+{
+  "name": "@studio/api",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "fastify": "^5",
+    "@fastify/swagger": "^9",
+    "fastify-type-provider-zod": "^6",
+    "@studio/contracts": "workspace:*",
+    "@studio/config": "workspace:*",
+    "@studio/infrastructure": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  }
+}

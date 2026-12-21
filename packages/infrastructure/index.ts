@@ -1,0 +1,19 @@
+import postgres from "postgres";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { sql } from "drizzle-orm";
+import { config } from "@studio/config";
+export const client = postgres({
+	host: config.PGHOST,
+	port: config.PGPORT,
+	database: config.PGDATABASE,
+	username: config.PGUSER,
+	password: config.POSTGRES_PASSWORD,
+	connect_timeout: 3,
+	connection: { statement_timeout: 3000 },
+	onnotice: () => {},
+});
+export const db = drizzle(client);
+export async function probe() {
+	const rows = await db.execute(sql`select id from foundation where id=1`);
+	if (rows.length !== 1) throw new Error("Missing foundation marker");
+}

@@ -1,0 +1,12 @@
+{
+	"name": "@studio/contracts",
+	"private": true,
+	"type": "module",
+	"exports": {
+		"types": "./index.ts",
+		"default": "./index.ts"
+	},
+	"dependencies": {
+		"zod": "^4"
+	}
+}

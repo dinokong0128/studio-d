@@ -1,0 +1,12 @@
+{
+	"name": "@studio/infrastructure",
+	"private": true,
+	"type": "module",
+	"exports": "./index.ts",
+	"dependencies": {
+		"@studio/config": "workspace:*",
+		"drizzle-orm": "^0.45.0",
+		"postgres": "^3.4.7",
+		"zod": "^4"
+	}
+}
