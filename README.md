@@ -34,4 +34,4 @@ Run each command in its own terminal.
 
 Stop processes with Ctrl+C. `docker compose down` retains data. Reapply migrations after pulling changes. The marker row is synthetic. No job queue, provider or creative content is required.
 
-See [engineering sources](docs/README.md) and [contributing](CONTRIBUTING.md).
+See [Studio-D in Notion](https://app.notion.com/p/42e9085cab888150804dc0cfb42a4dc6) for engineering documentation and [Linear](https://linear.app/dino-kong/issue/DIN-84) for execution tracking.
