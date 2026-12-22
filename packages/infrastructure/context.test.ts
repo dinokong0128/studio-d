@@ -17,6 +17,8 @@ test("DIN-79 scoped context", async (t) => {
 		s,
 		root,
 		shot,
+		independent,
+		decisions,
 		reference,
 		image,
 		file,
@@ -27,9 +29,35 @@ test("DIN-79 scoped context", async (t) => {
 		statement,
 		entity,
 	} = await tideglass(t);
+	await t.test(
+		"incomplete, substituted or out-of-range shots cannot create attempts",
+		async () => {
+			await run(s, async (tx) => {
+				const k = await knowledge(tx, s, shot.continuity);
+				const future = uuid(),
+					unknown = uuid();
+				await k.anchor(future, "outside", "Future", 999, "exact");
+				await k.anchor(unknown, "unknown", "Unknown", null, "unknown");
+				const ctx = await contexts(tx, s, root);
+				for (const patch of [
+					{ needs: [] },
+					{ needs: shot.needs.slice(2) },
+					{ needs: shot.needs.map((n) => ({ ...n, required: false })) },
+					{ participants: [] },
+					{ moment: future },
+					{ moment: unknown },
+					{ id: uuid() },
+				]) {
+					const result = await ctx.queue(uuid(), { ...shot, ...patch });
+					assert.equal(result.manifest, null, JSON.stringify(patch));
+					assert.ok(result.reasons.length);
+				}
+				assert.equal((await tx`select 1 from shot_attempt`).length, 0);
+			});
+		},
+	);
 	const id = uuid(),
-		other = uuid(),
-		independent = { ...shot, id: uuid(), needs: shot.needs.slice(2) };
+		other = uuid();
 	const check = (attempt = id) =>
 		run(s, async (tx) => (await contexts(tx, s, root)).recheck(attempt));
 	const preview = (input = shot) =>
@@ -59,12 +87,17 @@ test("DIN-79 scoped context", async (t) => {
 				kind: "reference" as const,
 				required: true,
 			};
-			assert.deepEqual((await preview({ ...shot, needs: [missing] })).reasons, [
-				"hat unknown",
-			]);
+			assert.deepEqual(
+				(await preview({ ...shot, needs: [...shot.needs, missing] })).reasons,
+				["hat unknown"],
+			);
 			assert.ok(
-				(await preview({ ...shot, needs: [{ ...missing, required: false }] }))
-					.manifest,
+				(
+					await preview({
+						...shot,
+						needs: [...shot.needs, { ...missing, required: false }],
+					})
+				).manifest,
 			);
 		},
 	);
@@ -89,6 +122,37 @@ test("DIN-79 scoped context", async (t) => {
 				/Unavailable/,
 			);
 			assert.equal((await check()).interrupt, false);
+		},
+	);
+	await t.test(
+		"revoking and reapproving a shot invalidates the old pin",
+		async () => {
+			const decision = decisions[0];
+			const attempt = uuid();
+			await run(s, async (tx) => {
+				const ctx = await contexts(tx, s, root);
+				const repo = await manuscripts(tx, s);
+				const revoke = await repo.recordDecision(
+					decision.revision,
+					"revoke",
+					decision.event,
+					"withdraw",
+					"claim",
+				);
+				assert.equal((await ctx.queue(attempt, shot)).manifest, null);
+				assert.equal((await ctx.recheck(id)).interrupt, true);
+				await repo.recordDecision(
+					decision.revision,
+					"approve",
+					revoke,
+					"confirmed",
+					"claim",
+				);
+				assert.deepEqual((await ctx.recheck(id)).reasons, [
+					"shot requirements changed",
+				]);
+				throw Error("rollback pin check");
+			}).catch((e) => assert.equal(e.message, "rollback pin check"));
 		},
 	);
 	await t.test("corruption interrupts only dependent attempt", async () => {
@@ -134,9 +198,16 @@ test("DIN-79 scoped context", async (t) => {
 				return k.propose(portrait, { ...statement, value: reference }, ref);
 			});
 			assert.equal((await check()).interrupt, false);
-			assert.deepEqual((await preview({ ...shot, moment: later })).reasons, [
-				"reference conflict",
-			]);
+			assert.equal((await preview({ ...shot, moment: later })).manifest, null);
+			const lateFact = await run(s, async (tx) =>
+				(await knowledge(tx, s, shot.continuity)).fact(
+					{ entity },
+					"reference",
+					shot.unit,
+					later,
+				),
+			);
+			assert.equal(lateFact.state, "conflict");
 			await run(s, async (tx) =>
 				(await manuscripts(tx, s)).recordDecision(
 					next.id,
@@ -167,7 +238,10 @@ test("DIN-79 scoped context", async (t) => {
 			const predicate = "weather";
 			const weather = {
 				...shot,
-				needs: [{ entity, predicate, kind: "fact" as const, required: true }],
+				needs: [
+					...shot.needs,
+					{ entity, predicate, kind: "fact" as const, required: true },
+				],
 			};
 			const origin = {
 				account: "tide",

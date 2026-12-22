@@ -34,7 +34,14 @@ test("DIN-80 offline archive", async (t) => {
 		);
 		await p.storyline(uuid(), "Light", "main", [plot, shot.unit]);
 		await p.link(plot, shot.unit, "requires");
-		await p.observe(plot, { axis: "work", state: "open", evidence: "human" });
+		for (const state of ["open", "blocked", "completed"])
+			await p.observe(plot, { axis: "work", state, evidence: "human" });
+		for (const enabled of [true, false])
+			await (await knowledge(tx, s, shot.continuity)).canon(
+				"fixture",
+				"guide",
+				enabled,
+			);
 		await (await knowledge(tx, s, shot.continuity)).canon(
 			"fixture",
 			"guide",
@@ -164,6 +171,53 @@ test("DIN-80 offline archive", async (t) => {
 				attempts
 					.map((a) => (a.status === "rejected" ? String(a.reason) : "ok"))
 					.join(),
+			);
+			await t.test(
+				"restored identity clocks outrank imported decisions",
+				async () => {
+					await dest.run(s, async (tx) => {
+						for (const table of ["unit_observation", "canon_choice"]) {
+							const [clock] =
+								await tx`select nextval(pg_get_serial_sequence(${table},'seq')) > max(seq) advanced from ${tx(table)}`;
+							assert.equal(clock.advanced, true, table);
+						}
+					});
+				},
+			);
+			await t.test(
+				"paused copies deny observation, canon, planner and import mutations",
+				async () => {
+					await assert.rejects(
+						dest.run(s, async (tx) =>
+							(await planner(tx, s, shot.continuity)).observe(plot, {
+								axis: "work",
+								state: "open",
+								evidence: "retry",
+							}),
+						),
+						/paused/,
+					);
+					await assert.rejects(
+						dest.run(s, async (tx) =>
+							(await knowledge(tx, s, shot.continuity)).canon(
+								"fixture",
+								"guide",
+								false,
+							),
+						),
+						/paused/,
+					);
+					await assert.rejects(
+						dest.run(s, async (tx) =>
+							(await planner(tx, s, shot.continuity)).archive(plot),
+						),
+						/paused/,
+					);
+					await assert.rejects(
+						dest.run(s, async (tx) => importFile(tx, s, target, file)),
+						/paused/,
+					);
+				},
 			);
 			const after = await snapshot(dest, target);
 			const copy = JSON.parse(after.archive.toString());

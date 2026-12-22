@@ -9,7 +9,7 @@ import { planner } from "./planner.ts";
 import { knowledge } from "./knowledge.ts";
 import { importFile, locate } from "./imports.ts";
 import { blobs, sha } from "./blobs.ts";
-import type { Shot } from "./context.ts";
+import { shotRequirements, type Shot } from "./context.ts";
 
 export async function tideglass(t: TestContext) {
 	const f = await fixture(t);
@@ -153,8 +153,50 @@ export async function tideglass(t: TestContext) {
 			})),
 		],
 	};
+	const independent = {
+		...shot,
+		id: uuid(),
+		participants: [],
+		intent: "empty pier",
+		needs: shot.needs.slice(2),
+	};
+	const decisions = await run(s, async (tx) => {
+		const k = await knowledge(tx, s, continuity),
+			repo = await manuscripts(tx, s);
+		const approved = await repo.effective(artifact, "manuscript");
+		const events = [];
+		for (const spec of [shot, independent]) {
+			const claim = uuid();
+			await k.identify(claim, {
+				subject: { unit },
+				unit,
+				predicate: `shot/${spec.id}`,
+				object: null,
+			});
+			const policy = await k.propose(
+				claim,
+				{
+					...statement,
+					evidence: revision,
+					value: shotRequirements(spec, approved?.event_id),
+				},
+				null,
+			);
+			const event = await repo.recordDecision(
+				policy.id,
+				"approve",
+				null,
+				"synthetic shot requirements",
+				"claim",
+			);
+			events.push({ revision: policy.id, event });
+		}
+		return events;
+	});
 	return {
 		...f,
+		independent,
+		decisions,
 		s,
 		root,
 		shot,

@@ -39,6 +39,20 @@ const schema = z.strictObject({
 	budget: z.int().positive(),
 });
 export type Shot = z.input<typeof schema>;
+// A unit-scoped owner decision uses the existing claim gate. Scope and source
+// revision are also checked against the claim identity and its evidence FK.
+export function shotRequirements(shot: Shot, sourceEvent: string) {
+	return {
+		sourceEvent,
+		participants: shot.participants,
+		location: shot.location,
+		moment: shot.moment,
+		spans: shot.spans,
+		intent: shot.intent,
+		beats: shot.beats,
+		mandatory: shot.needs.filter((n) => n.required),
+	};
+}
 export function missedBeats(expected: string[], shots: Shot[]) {
 	const covered = new Set(shots.flatMap((x) => x.beats));
 	return expected.filter((x) => !covered.has(x));
@@ -50,7 +64,8 @@ type Input = {
 	size: number;
 };
 type Manifest = {
-	policy: string;
+	policy: "shot/1" | "shot/2";
+	requirements?: { revision: string; event: string; hash: string };
 	shot: Shot;
 	source: {
 		revision: string;
@@ -82,9 +97,20 @@ export async function contexts(tx: TransactionSql, s: Scope, root: string) {
 		const reasons: string[] = [],
 			omitted: string[] = [];
 		const [scene] =
-			await tx`select u.manuscript_id from story_unit u join story_time m using(tenant_id,project_id,continuity_id)
+			await tx`select u.manuscript_id, (m.precision='exact' and lo.precision='exact' and hi.precision='exact'
+ and m.ordinal between lo.ordinal and hi.ordinal) valid_time
+ from story_unit u join story_time m using(tenant_id,project_id,continuity_id)
+ left join unit_time d on d.tenant_id=u.tenant_id and d.project_id=u.project_id and d.unit_id=u.id
+ left join story_time lo on lo.tenant_id=u.tenant_id and lo.project_id=u.project_id and lo.id=d.start_id
+ left join story_time hi on hi.tenant_id=u.tenant_id and hi.project_id=u.project_id and hi.id=d.end_id
  where u.tenant_id=${tenant} and u.project_id=${project} and u.continuity_id=${continuity} and u.id=${unit}
  and m.id=${moment} and u.archived_at is null`;
+		if (!scene?.valid_time)
+			return {
+				manifest: null,
+				reasons: ["unverified or out-of-range story moment"],
+				omitted,
+			};
 		const approved =
 			scene?.manuscript_id &&
 			(await repo.effective(scene.manuscript_id, "manuscript"));
@@ -134,8 +160,63 @@ export async function contexts(tx: TransactionSql, s: Scope, root: string) {
 			seal: snap.seal,
 			spans,
 		};
-		const manifest: Manifest = { policy: "shot/1", shot, source, inputs: [] };
+		if (reasons.length) return { manifest: null, reasons, omitted };
 		const k = await knowledge(tx, s, continuity);
+		const policy = await k.fact({ unit }, `shot/${shot.id}`, unit, moment);
+		const pin = policy.evidence[0];
+		if (
+			policy.state !== "resolved" ||
+			policy.evidence.length !== 1 ||
+			pin.body.authority !== "owner" ||
+			pin.body.unit !== unit ||
+			pin.body.evidence !== approved.revision_id
+		)
+			return {
+				manifest: null,
+				reasons: ["approved shot requirements unavailable"],
+				omitted,
+			};
+		const parsed = z
+			.object({ mandatory: z.array(requirement) })
+			.safeParse(policy.value);
+		if (!parsed.success)
+			return {
+				manifest: null,
+				reasons: ["invalid shot requirements"],
+				omitted,
+			};
+		const mandatory = parsed.data.mandatory;
+		const expected = shotRequirements(shot, approved.event_id);
+		if (
+			canonical(policy.value) !== canonical({ ...expected, mandatory }) ||
+			mandatory.some(
+				(n) =>
+					!n.required ||
+					!expected.mandatory.some((x) => canonical(x) === canonical(n)),
+			) ||
+			!mandatory.some((n) => n.kind === "style") ||
+			!mandatory.some((n) => n.kind === "output") ||
+			[...entities].some(
+				(id) =>
+					!mandatory.some((n) => n.entity === id && n.kind === "reference"),
+			)
+		)
+			return {
+				manifest: null,
+				reasons: ["shot differs from mandatory requirements"],
+				omitted,
+			};
+		const manifest: Manifest = {
+			policy: "shot/2",
+			shot,
+			source,
+			requirements: {
+				revision: pin.revision,
+				event: pin.event,
+				hash: pin.hash,
+			},
+			inputs: [],
+		};
 		const cost = () =>
 			Buffer.byteLength(canonical(manifest)) +
 			manifest.inputs.reduce((n, i) => n + i.size, 0);
@@ -225,6 +306,11 @@ export async function contexts(tx: TransactionSql, s: Scope, root: string) {
 		const { manifest, reasons } = await resolve(old.shot);
 		const omitOptional: string[] = [];
 		if (manifest) {
+			if (
+				!old.requirements ||
+				seal(old.requirements) !== seal(manifest.requirements)
+			)
+				reasons.push("shot requirements changed");
 			if (seal(manifest.source) !== seal(old.source))
 				reasons.push("approved source version changed");
 			for (const input of old.inputs)

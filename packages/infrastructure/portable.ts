@@ -153,6 +153,7 @@ async function verify(tx: TransactionSql, s: Scope, root: string) {
 		}
 		for (const pin of [
 			manifest.source,
+			...(manifest.requirements ? [manifest.requirements] : []),
 			...manifest.inputs.flatMap((x: { evidence: unknown[] }) => x.evidence),
 		]) {
 			const [match] =
@@ -338,6 +339,14 @@ async function loadArchive(
 			seal(await verify(tx, s, root)) !== seal(data.files)
 		)
 			throw Error("Restore parity failed");
+		// Isolated restore only. OVERRIDING SYSTEM VALUE does not advance identities.
+		// Never rewind a sequence (including on rollback or a repeated restore).
+		for (const table of ["unit_observation", "canon_choice"] as const) {
+			const seq = tx(table + "_seq_seq");
+			await tx`select setval(pg_get_serial_sequence(${table},'seq'), high, true)
+ from (select max(seq) high from ${tx(table)}) imported cross join ${seq}
+ where high >= last_value`;
+		}
 		await tx`insert into restore_receipt(tenant_id,project_id,archive_id,digest,actor_id) values(${s.tenant},${s.project},${data.id},${trustedDigest},${s.actor})`;
 		return { paused: true, id: data.id };
 	} catch (error) {
