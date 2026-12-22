@@ -49,7 +49,7 @@ test("DIN-88 scoped planner", async (t) => {
 		};
 		const ids = (b: Board) => b.items.map((i) => i.id);
 		const first = await read();
-		const unit = { project, unit: u[0], epoch: first.epoch };
+		const unit = { project, unit: u[0] };
 		await t.test(
 			`${data.name} · S05/07/08 approvals, exact spans and gaps`,
 			async () => {
@@ -94,6 +94,7 @@ test("DIN-88 scoped planner", async (t) => {
 		);
 		const m = {
 			...unit,
+			epoch: first.epoch,
 			axis: q.axis,
 			list: first.list,
 			version: first.version,
@@ -166,7 +167,7 @@ test("DIN-88 scoped planner", async (t) => {
 					(await post("read", { ...q, cursor: first.cursor })).statusCode,
 					409,
 				);
-				assert.equal((await post("unit", unit)).statusCode, 409);
+				assert.equal((await post("unit", unit)).statusCode, 200);
 				const after = await read();
 				assert.equal(after.version, "2");
 				assert.deepEqual(ids(after), [u[1], u[2], u[0], u[3], u[4]]);
@@ -184,26 +185,20 @@ test("DIN-88 scoped planner", async (t) => {
 			},
 		);
 		await t.test(
-			`${data.name} · evidence updates invalidate snapshots and revoked plans retain their event`,
+			`${data.name} · unrelated evidence updates keep pages usable and revoked plans retain their event`,
 			async () => {
 				const old = await read();
 				const span = await f.run(s, (tx) =>
 					locate(tx, s, data.revision, 1, 0, "The"),
 				);
 				assert.equal(
-					(await post("unit", { ...unit, epoch: old.epoch })).statusCode,
-					409,
-				);
-				assert.equal(
 					(await post("read", { ...q, cursor: old.cursor })).statusCode,
-					409,
+					200,
 				);
 				const current = await read();
 				assert.ok(
 					workspace
-						.parse(
-							(await post("unit", { ...unit, epoch: current.epoch })).json(),
-						)
+						.parse((await post("unit", unit)).json())
 						.revisions.some((r) => r.spans.some((x) => x.id === span)),
 				);
 				const target = current.items.find((r) => r.id === u[3]);

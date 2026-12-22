@@ -307,3 +307,8 @@
 	min-width: 0;
 	overflow-wrap: anywhere;
 }
+.newer {
+	white-space: pre-wrap;
+	max-height: 16rem;
+	overflow: auto;
+}

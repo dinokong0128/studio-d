@@ -57,21 +57,23 @@ export function planning(g: Grant, project: string) {
 		return l;
 	}
 	return {
-		sheet(epoch: string, unit?: string) {
+		sheet(unit?: string) {
 			const root = g.authorRoot;
 			if (g.source !== "local" || !root) throw new Denied();
-			return run(true, async (tx) =>
-				(await author(tx, scope, c, root, epoch, false)).read(unit),
+			return run(false, async (tx) =>
+				(await author(tx, scope, c, root, false)).read(unit),
 			);
 		},
 		edit(input: AuthorCommand) {
 			const root = g.authorRoot;
 			if (g.source !== "local" || !root) throw new Denied();
 			return run(true, async (tx) =>
-				(await author(tx, scope, c, root, input.epoch, true)).save(
-					input.change,
-				),
-			);
+				(await author(tx, scope, c, root, true)).save(input.change),
+			).catch((e) => {
+				// The client names what it creates, so a repeated command is refused.
+				if (e.code === "23505") throw new PlannerConflict();
+				throw e;
+			});
 		},
 		read(q: Query) {
 			return run(false, async (tx) => {
@@ -100,14 +102,12 @@ export function planning(g: Grant, project: string) {
 				});
 			});
 		},
-		inspect(unit: string, epoch: string) {
+		inspect(unit: string) {
 			if (g.source !== "local") throw new Denied();
 			return run(false, async (tx) => {
-				const [u] =
-					await tx`select plan_id,manuscript_id,p.planner_epoch::text epoch from story_unit u join project p on p.id=u.project_id
+				const [u] = await tx`select plan_id,manuscript_id from story_unit u
  where u.id=${unit} and u.continuity_id=${c} and u.archived_at is null`;
 				if (!u) throw new Denied();
-				if (u.epoch !== epoch) throw new PlannerConflict();
 				const time =
 					await tx`select t.id,t.label,x.edge from current_unit_time d cross join lateral(values(d.start_id,'Start'),(d.end_id,'End')) x(id,edge) join story_time t on t.id=x.id where d.unit_id=${unit} order by x.edge desc`;
 				const revisions =

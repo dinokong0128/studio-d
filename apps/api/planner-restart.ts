@@ -78,7 +78,7 @@ test("DIN-90 · restart web and API with a persistent synthetic project", async 
 			const receipt = await post("move", cmd);
 			const saved = board.parse(await post("read", q));
 			assert.equal(saved.items[0].id, cmd.unit);
-			const target = { project, unit: cmd.before, epoch: saved.epoch };
+			const target = { project, unit: cmd.before };
 			const detail = workspace.parse(await post("unit", target));
 			assert.ok(detail.revisions.some((r) => r.effective && r.spans.length));
 			return { q, cmd, receipt, saved, target, detail, token, file };

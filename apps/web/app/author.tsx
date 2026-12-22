@@ -7,13 +7,11 @@ const api = boardClient();
 export function ChapterEditor({
 	project,
 	unit,
-	epoch,
 	close,
 	refresh,
 }: {
 	project: string;
 	unit?: string;
-	epoch: string;
 	close: () => void;
 	refresh: () => void;
 }) {
@@ -21,7 +19,11 @@ export function ChapterEditor({
 	const [sheet, setSheet] = useState<AuthorSheet>();
 	const [dirty, setDirty] = useState(false);
 	const [busy, setBusy] = useState(false);
-	const [stamp, setStamp] = useState(epoch);
+	const [version, setVersion] = useState(0);
+	// Names the next created item, so retrying a lost response cannot duplicate it.
+	const [fresh, setFresh] = useState(() => crypto.randomUUID());
+	// Set when someone else saved this chapter while the form holds typed text.
+	const [newer, setNewer] = useState<AuthorSheet["draft"]>(null);
 	const [notice, setNotice] = useState("");
 	const [error, setError] = useState("");
 	const [reason, setReason] = useState("");
@@ -29,7 +31,7 @@ export function ChapterEditor({
 		let active = true;
 		dialog.current?.showModal();
 		api
-			.sheet(project, epoch, unit)
+			.sheet(project, unit)
 			.then((s) => {
 				if (active) setSheet(s);
 			})
@@ -39,7 +41,7 @@ export function ChapterEditor({
 		return () => {
 			active = false;
 		};
-	}, [project, epoch, unit]);
+	}, [project, unit]);
 	useEffect(() => {
 		if (!dirty) return;
 		const warn = (e: BeforeUnloadEvent) => {
@@ -50,6 +52,28 @@ export function ChapterEditor({
 		return () => window.removeEventListener("beforeunload", warn);
 	}, [dirty]);
 	const d = sheet?.draft;
+	const base = newer?.base ?? d?.base;
+	function show(next: AuthorSheet) {
+		setSheet(next);
+		setNewer(null);
+		setDirty(false);
+		setVersion((v) => v + 1);
+	}
+	async function conflict(change: AuthorCommand["change"]) {
+		const latest = await api.sheet(project, change.unit);
+		if (change.kind === "create" || change.kind === "edit") {
+			setNewer(latest.draft);
+			setError(
+				"A newer version of this chapter exists. Your text is still here and is not saved. Compare it with the newer version below, then save again to replace it.",
+			);
+			dialog.current?.scrollTo({ top: 0 });
+		} else {
+			show(latest);
+			setError(
+				"This chapter changed. Review the latest version and try again.",
+			);
+		}
+	}
 	const dismiss = () => {
 		if (!busy && (!dirty || window.confirm("Discard unsaved chapter changes?")))
 			close();
@@ -60,14 +84,12 @@ export function ChapterEditor({
 		setNotice("");
 		let saved = false;
 		try {
-			const r = await api.edit({ project, epoch: stamp, change });
+			const r = await api.edit({ project, change });
 			saved = true;
 			setDirty(false);
+			setFresh(crypto.randomUUID());
 			refresh();
-			const b = await api.read({ project, axis: "publication", limit: 1 });
-			const updated = await api.sheet(project, b.epoch, r.unit);
-			setSheet(updated);
-			setStamp(b.epoch);
+			show(await api.sheet(project, r.unit));
 			setReason("");
 			setNotice(
 				r.attempt
@@ -78,6 +100,12 @@ export function ChapterEditor({
 			);
 			dialog.current?.scrollTo({ top: 0 });
 		} catch (e) {
+			if (!saved && (e as { status?: number }).status === 409)
+				return await conflict(change).catch(() =>
+					setError(
+						"This chapter changed and its latest version could not be loaded. Your text is still here. Copy it before closing.",
+					),
+				);
 			setError(
 				saved
 					? "Saved. Close and reopen this chapter to see the latest version."
@@ -112,7 +140,15 @@ export function ChapterEditor({
 			{notice && <p role="status">{notice}</p>}
 			{error && <p role="alert">{error}</p>}
 			{sheet ? (
-				<fieldset disabled={busy} key={stamp}>
+				<fieldset disabled={busy} key={version}>
+					{newer && (
+						<details open>
+							<summary>Newer saved version</summary>
+							<h3>{newer.title}</h3>
+							<p>{newer.synopsis}</p>
+							<p className="newer">{newer.text}</p>
+						</details>
+					)}
 					<form
 						onChange={() => {
 							setDirty(true);
@@ -127,9 +163,14 @@ export function ChapterEditor({
 								text: String(f.get("text")),
 							};
 							void submit(
-								d
-									? { kind: "edit", unit: d.unit, ...content }
-									: { kind: "create", day: Number(f.get("day")), ...content },
+								base
+									? { kind: "edit", unit: d?.unit ?? fresh, base, ...content }
+									: {
+											kind: "create",
+											unit: fresh,
+											day: Number(f.get("day")),
+											...content,
+										},
 							);
 						}}
 					>
@@ -191,6 +232,7 @@ export function ChapterEditor({
 											void submit({
 												kind: "approve",
 												unit: d.unit,
+												base: d.base,
 												plan: d.plan,
 												manuscript: d.manuscript,
 											});
@@ -221,6 +263,7 @@ export function ChapterEditor({
 										e.preventDefault();
 										void submit({
 											unit: d.unit,
+											base: d.base,
 											kind: "time",
 											day: Number(new FormData(e.currentTarget).get("day")),
 											reason: note,
@@ -257,6 +300,7 @@ export function ChapterEditor({
 													submit({
 														kind: "requires",
 														unit: d.unit,
+														base: d.base,
 														target: x.id,
 														active: !x.required,
 														reason: note,
@@ -278,6 +322,7 @@ export function ChapterEditor({
 												submit({
 													kind: "membership",
 													unit: d.unit,
+													base: d.base,
 													line: x.id,
 													active: !x.member,
 													reason: note,
@@ -294,6 +339,8 @@ export function ChapterEditor({
 										void submit({
 											kind: "line",
 											unit: d.unit,
+											base: d.base,
+											line: fresh,
 											name: String(new FormData(e.currentTarget).get("line")),
 										});
 									}}
@@ -314,6 +361,7 @@ export function ChapterEditor({
 											submit({
 												kind: "work",
 												unit: d.unit,
+												base: d.base,
 												state,
 												reason: note,
 											})
@@ -341,6 +389,8 @@ export function ChapterEditor({
 												void submit({
 													kind: "shot",
 													unit: d.unit,
+													base: d.base,
+													attempt: fresh,
 													manuscript: d.manuscript,
 													paragraph: Number(f.get("paragraph")),
 													intent: String(f.get("intent")),

@@ -8,7 +8,7 @@ Studio-D explores how to make AI-assisted creative work reproducible, auditable 
 
 This is an early, actively developed engineering portfolio project, not a production service or a completed MVP.
 
-The accepted F1a foundation implements internal manuscript revision and approval policies, independent story ordering, temporal creative knowledge and scoped persistence. F0 feasibility probes exercise synthetic REST/MCP approval and replay, reference serialization, and PostgreSQL-backed job enqueue and recovery. These experiments are not a deployed AI pipeline. The browser currently shows local service readiness; the richer Story Planner and authoring interfaces are separate development work pending integration.
+The accepted F1a foundation implements internal manuscript revision and approval policies, independent story ordering, temporal creative knowledge and scoped persistence. F0 feasibility probes exercise synthetic REST/MCP approval and replay, reference serialization, and PostgreSQL-backed job enqueue and recovery. These experiments are not a deployed AI pipeline. The browser shows a local Story Planner and a chapter editor for synthetic projects.
 
 ## Engineering approach
 
@@ -72,7 +72,6 @@ The accepted F1a commit `99af25c` passed 36 tests and the Foundation CI workflow
 ## Limitations and next work
 
 - The current implementation is trusted-local development only. Do not expose it to the internet or use real creative data.
-- F1 source context, portable recovery and the interactive Story Planner are subsequent development work, not claims about this baseline.
 - Real provider integration, production-grade authentication, deployed workflow execution, publishing and M0 remain incomplete.
 - Engineering design and acceptance are maintained separately from the code repository.
 
@@ -120,7 +119,7 @@ Migration 0011 keeps original unit intervals, dependencies and storyline members
 
 ### Snapshot and approval behavior
 
-A single move uses the affected list version and rereads placement under lock. Archival, reactivation or a competing move on that list invalidates consent. A full order replacement, structural correction, cursor or workspace read still requires an exact snapshot. Shot history retains its interval and optional omissions. Review can suggest matching paragraphs and find attempts by revision. A match grants no authority on a revised manuscript.
+A single move uses the affected list version and rereads placement under lock. Archival, reactivation or a competing move on that list invalidates consent. The next page of a list needs only an unchanged list version. A chapter edit is checked against that chapter's own outline, manuscript, approvals and story day, so work elsewhere in the project never refuses it. If the chapter itself changed, the editor keeps the typed text and shows the newer version beside it. A full order replacement still requires an exact snapshot. Shot history retains its interval and optional omissions. Review can suggest matching paragraphs and find attempts by revision. A match grants no authority on a revised manuscript.
 
 ## Local synthetic authoring and recovery
 
@@ -136,13 +135,13 @@ Open http://127.0.0.1:3159 and select **New chapter**. Enter a title, outline, s
 
 Under **Illustration preparation**, choose an approved paragraph and supply a composition and style for a setting study. The local shot records the paragraph and required inputs for a 1024 × 1024 PNG. This workflow assumes no named cast or location. No image is generated. A new approval or timing correction can flag previous shots for review. Even an exact matching paragraph requires explicit review before preparing a replacement. The editor lists the ten most recent preparations per chapter.
 
-Stop with Ctrl+C. Keep both the private directory and database. Reopen with the same build and port variables.
+Stop with Ctrl+C. Keep both the private directory and database. Reopen with the same port variables.
 
 ```sh
 node apps/api/author-workspace.ts open "$project"
 ```
 
-To back up, stop the launcher and select an unused file. Store its printed digest separately. Recovery requires the original digest, a compatible build and a **new** absolute directory. It creates an independent database namespace and new access tokens. It never changes the original project or unlocks a paused import.
+To back up, stop the launcher and select an unused file. Store its printed digest separately. Recovery requires the original digest, the same or a later build and a **new** absolute directory. It creates an independent database namespace and new access tokens. It never changes the original project or unlocks a paused import.
 
 ```sh
 backup="$HOME/Studio-D-rain.backup"
@@ -151,7 +150,9 @@ node apps/api/author-workspace.ts backup "$project" "$backup"
 node apps/api/author-workspace.ts recover "$HOME/Studio-D-rain-copy" "$backup" '<saved digest>'
 ```
 
-Local backups are unencrypted and use the existing 32 MiB encoded project limit. The digest checks integrity against a trusted value. A working directory alone is insufficient for recovery. Back up before changing builds as the workspace checks its migration fingerprint. This is a synthetic development exercise, with no automatic upgrades, cloud sync or production recovery guarantee.
+Local backups are unencrypted and use the existing 32 MiB encoded project limit. The digest checks integrity against a trusted value. A working directory alone is insufficient for recovery. This is a synthetic development exercise, with no cloud sync or production recovery guarantee.
+
+Opening or backing up a project with a later build upgrades it in one transaction. A failed upgrade changes nothing. It first saves the previous version as `before-upgrade-<digest>.backup` in the project directory, with its digest in the name. A project above the backup limit is upgraded without that copy, with a printed warning. Older builds then refuse the project. Stop every launcher using a project before upgrading it.
 
 ## Rights and security
 

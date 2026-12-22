@@ -4,7 +4,7 @@ import { authorize, type Scope } from "./manuscript.ts";
 
 export type Axis = "chronology" | "publication" | "work";
 type Token = { epoch: string; version: string };
-type Cursor = Token & { query: string; rank: string; id: string };
+type Cursor = { version: string; query: string; rank: string; id: string };
 export class PlannerConflict extends Error {}
 const labels = z.string().trim().min(1);
 type Observation = {
@@ -335,9 +335,7 @@ select board.*, (select jsonb_agg(to_jsonb(g) order by g.rank::bigint,g.id) from
 			const token = { version: String(row.version), epoch: String(row.epoch) };
 			if (
 				cursor &&
-				(cursor.query !== query ||
-					cursor.epoch !== token.epoch ||
-					cursor.version !== token.version)
+				(cursor.query !== query || cursor.version !== token.version)
 			)
 				throw new PlannerConflict("Refresh board");
 			const items: Unit[] = row.items ?? [];
@@ -350,7 +348,7 @@ select board.*, (select jsonb_agg(to_jsonb(g) order by g.rank::bigint,g.id) from
 				excluded: (row.excluded ?? {}) as Record<string, string[]>,
 				cursor:
 					items.length > take
-						? { ...token, query, id: last.id, rank: last.rank }
+						? { version: token.version, query, id: last.id, rank: last.rank }
 						: undefined,
 			};
 		},

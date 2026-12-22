@@ -12,6 +12,11 @@ import {
 import { planning, Denied, type Grant } from "./planning.ts";
 import { server } from "./server.ts";
 import type { AuthorCommand } from "@studio/contracts";
+import { randomUUID as uuid } from "node:crypto";
+
+type Change = AuthorCommand["change"];
+// Tests act on the latest chapter unless they pass an earlier base.
+type Draft<T> = T extends { base: string } ? Omit<T, "base"> : T;
 
 test("DIN-90 · author, correct, prepare, recover and continue independently", async (t) => {
 	const temp = await mkdtemp(join(tmpdir(), "studio-author-")),
@@ -45,10 +50,12 @@ test("DIN-90 · author, correct, prepare, recover and continue independently", a
 	};
 	const p = planning(grant, project);
 	const q = { project, axis: "publication" as const, limit: "all" as const };
-	const epoch = async () => (await p.read(q)).epoch;
-	const edit = async (change: AuthorCommand["change"]) =>
-		p.edit({ project, change, epoch: await epoch() });
-	const sheet = async (unit: string) => p.sheet(await epoch(), unit);
+	const sheet = async (unit: string) => p.sheet(unit);
+	const edit = async (change: Draft<Change>) => {
+		const base =
+			change.kind === "create" || (await sheet(change.unit)).draft?.base;
+		return p.edit({ project, change: { base, ...change } as Change });
+	};
 	const create = {
 		kind: "create" as const,
 		title: "Tide",
@@ -56,7 +63,7 @@ test("DIN-90 · author, correct, prepare, recover and continue independently", a
 		synopsis: "Arrival",
 		day: 2,
 	};
-	const first = { project, epoch: await epoch(), change: create };
+	const first = { project, change: { ...create, unit: uuid() } };
 	const app = await server(
 		async () => {},
 		new Map([
@@ -81,8 +88,9 @@ test("DIN-90 · author, correct, prepare, recover and continue independently", a
 		() => planning({ ...grant, authorRoot: undefined }, project).edit(first),
 		Denied,
 	);
-	const target = (await edit({ ...create, title: "Harbor" })).unit;
-	await edit({ kind: "line", unit, name: "The coast" });
+	const target = (await edit({ ...create, unit: uuid(), title: "Harbor" }))
+		.unit;
+	await edit({ kind: "line", unit, line: uuid(), name: "The coast" });
 	const [line] = (await sheet(unit)).lines;
 	await edit({
 		kind: "membership",
@@ -125,7 +133,7 @@ test("DIN-90 · author, correct, prepare, recover and continue independently", a
 		intent: "Rainy window",
 		style: "Graphite",
 	};
-	const { attempt } = await edit(shot);
+	const { attempt } = await edit({ ...shot, attempt: uuid() });
 	assert.ok(attempt);
 	assert.equal((await sheet(unit)).attempts[0].review, false);
 	await edit({
@@ -135,12 +143,13 @@ test("DIN-90 · author, correct, prepare, recover and continue independently", a
 		synopsis: "Arrival",
 		text: "Dawn!\nRain on glass",
 	});
-	await assert.rejects(edit(shot), PlannerConflict);
+	const again = () => edit({ ...shot, attempt: uuid() });
+	await assert.rejects(again(), PlannerConflict);
 	const revision = await approve();
-	await assert.rejects(edit(shot), PlannerConflict);
+	await assert.rejects(again(), PlannerConflict);
 	const old = (await sheet(unit)).attempts[0];
 	assert.ok(old.review && old.match);
-	await edit({ ...shot, manuscript: revision });
+	await edit({ ...shot, attempt: uuid(), manuscript: revision });
 	assert.equal((await sheet(unit)).attempts[0].review, false);
 	await edit({ kind: "time", unit, day: 4, reason: "Storm moved" });
 	assert.equal((await sheet(unit)).attempts[0].review, true);
@@ -164,17 +173,20 @@ test("DIN-90 · author, correct, prepare, recover and continue independently", a
 		project,
 	);
 	assert.deepEqual(await other.read(q), await p.read(q));
-	const token = await epoch();
-	assert.deepEqual(await other.sheet(token, unit), await sheet(unit));
+	const copied = await other.sheet(unit);
+	assert.deepEqual(copied, await sheet(unit));
+	assert.ok(copied.draft);
 	await other.edit({
 		project,
-		epoch: token,
-		change: { kind: "time", unit, day: 9, reason: "Independent edit" },
+		change: {
+			kind: "time",
+			unit,
+			base: copied.draft.base,
+			day: 9,
+			reason: "Independent edit",
+		},
 	});
-	assert.equal(
-		(await other.sheet((await other.read(q)).epoch, unit)).draft?.day,
-		9,
-	);
+	assert.equal((await other.sheet(unit)).draft?.day, 9);
 	assert.equal((await sheet(unit)).draft?.day, 4);
 	await client.begin(async (tx) => {
 		await opened.setup(tx);

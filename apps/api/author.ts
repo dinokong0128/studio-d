@@ -11,6 +11,7 @@ import {
 	importFile,
 	locate,
 	parseText,
+	seal,
 	sha,
 } from "@studio/infrastructure";
 
@@ -19,13 +20,13 @@ export async function author(
 	s: Scope,
 	c: string,
 	root: string,
-	epoch: string,
 	write: boolean,
 ) {
-	// Pin metadata and rechecks to the same project while composing the sheet.
+	// Saves serialize on the project row. Reads rely on the caller's snapshot.
 	const [stamp] =
-		await tx`select planner_epoch::text epoch from project where id=${s.project} for update`;
-	if (!stamp || stamp.epoch !== epoch) throw new PlannerConflict();
+		await tx`select planner_epoch::text epoch from project where id=${s.project} ${write ? tx`for update` : tx``}`;
+	if (!stamp) throw new PlannerConflict();
+	const { epoch } = stamp;
 	const p = await planner(tx, s, c),
 		repo = await manuscripts(tx, s),
 		k = await knowledge(tx, s, c);
@@ -45,18 +46,22 @@ export async function author(
 				moment: string | null;
 				plan_ok: boolean;
 				text_ok: boolean;
+				time_version: number | null;
 			}[]
 		>`select u.id as unit,u.plan_id,u.manuscript_id,r.id as plan,r.revision_no,r.body,r.body->>'title' as title,r.body->>'synopsis' as synopsis,m.id as manuscript,m.manuscript_text as text,
- t.ordinal::int as day,t.id as moment,
- exists(select from effective_revision where revision_id=r.id and decision='approve') plan_ok,
- exists(select from effective_revision where revision_id=m.id and decision='approve') text_ok
+ t.ordinal::int as day,t.id as moment,d.version as time_version,
+ exists(select from effective_revision where artifact_id=u.plan_id and revision_id=r.id and decision='approve') plan_ok,
+ exists(select from effective_revision where artifact_id=u.manuscript_id and revision_id=m.id and decision='approve') text_ok
  from story_unit u
  join lateral(select * from revision where artifact_id=u.plan_id order by revision_no desc limit 1) r on true
  join lateral(select * from revision where artifact_id=u.manuscript_id order by revision_no desc limit 1) m on true
  left join current_unit_time d on d.unit_id=u.id left join story_time t on t.id=d.start_id and t.precision='exact'
  where u.id=${unit} and u.archived_at is null and u.continuity_id=${c}`;
 		if (!d) throw new PlannerConflict("Unit unavailable");
-		return { ...d, approved: d.plan_ok && d.text_ok };
+		// Conflicts are judged against this chapter, never against unrelated work.
+		const { plan, manuscript, plan_ok, text_ok, time_version } = d;
+		const base = seal({ plan, manuscript, plan_ok, text_ok, time_version });
+		return { ...d, base, approved: plan_ok && text_ok };
 	}
 	async function read(unit?: string) {
 		const units =
@@ -68,7 +73,7 @@ export async function author(
 		const selected = unit ? await draft(unit) : null;
 		const attempts = [];
 		if (unit) {
-			const ctx = await contexts(tx, s, root);
+			const ctx = await contexts(tx, s, root, false);
 			for (const a of await tx`select id,manifest#>>'{shot,intent}' intent,revision_id as source from shot_attempt where unit_id=${unit} order by created_at desc limit 10`) {
 				const check = await ctx.recheck(a.id);
 				const review =
@@ -89,8 +94,10 @@ export async function author(
 	}
 	async function save(change: AuthorCommand["change"]) {
 		if (!write) throw new PlannerConflict();
-		const unit = change.kind === "create" ? uuid() : change.unit;
+		const { unit } = change;
 		const d = change.kind === "create" ? null : await draft(unit);
+		if (change.kind !== "create" && change.base !== d?.base)
+			throw new PlannerConflict();
 		if (change.kind === "create" || change.kind === "edit") {
 			const plan = d?.plan_id ?? uuid(),
 				artifact = d?.manuscript_id ?? uuid();
@@ -200,7 +207,7 @@ export async function author(
 				});
 				break;
 			case "line":
-				await p.storyline(uuid(), change.name, "subplot", [unit]);
+				await p.storyline(change.line, change.name, "subplot", [unit]);
 				break;
 			case "membership":
 				if (
@@ -300,7 +307,7 @@ export async function author(
 						"claim",
 					);
 				}
-				const attempt = uuid();
+				const { attempt } = change;
 				const result = await (await contexts(tx, s, root)).queue(attempt, shot);
 				if (!result.manifest)
 					throw new PlannerConflict("Shot inputs incomplete");

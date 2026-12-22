@@ -11,7 +11,7 @@
     "worker": "node apps/worker/main.ts",
     "web": "pnpm --filter @studio/web dev",
     "migrate": "node packages/infrastructure/migrate.ts",
-    "test": "node --test apps/api/*.test.ts packages/infrastructure/*.test.ts",
+    "test": "node --test apps/api/*.test.ts packages/infrastructure/*.test.ts && node --test apps/api/author-load.ts",
     "lint": "biome lint apps/*/*.ts apps/web/app packages",
     "typecheck": "tsc --noEmit",
     "build": "pnpm -r run build",

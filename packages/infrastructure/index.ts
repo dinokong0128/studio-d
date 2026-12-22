@@ -25,4 +25,4 @@ export { manuscripts } from "./manuscript.ts";
 export { knowledge } from "./knowledge.ts";
 export { contexts, shotRequirements, type Shot } from "./context.ts";
 export { importFile, locate, parseText } from "./imports.ts";
-export { sha } from "./blobs.ts";
+export { seal, sha } from "./blobs.ts";

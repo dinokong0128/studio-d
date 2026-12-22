@@ -77,7 +77,6 @@ export async function server(
 			{ schema: { body: sheetQuery, response: { 200: authorSheet } } },
 			(req) =>
 				access(req.headers.authorization, req.body.project).sheet(
-					req.body.epoch,
 					req.body.unit,
 				),
 		);
@@ -99,7 +98,6 @@ export async function server(
 			(req) =>
 				access(req.headers.authorization, req.body.project).inspect(
 					req.body.unit,
-					req.body.epoch,
 				),
 		);
 		app.post(

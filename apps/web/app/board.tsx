@@ -22,7 +22,7 @@ export default function Planner({
 		axis: "publication",
 		limit: 5,
 	});
-	const [editing, setEditing] = useState<{ epoch: string; unit?: string }>();
+	const [editing, setEditing] = useState<{ unit?: string }>();
 	const canEdit = projects.find((x) => x.project === q.project)?.author;
 	const [data, setData] = useState<Board>();
 	const [detail, setDetail] = useState<Workspace>();
@@ -71,7 +71,7 @@ export default function Planner({
 		setError("");
 		try {
 			setFocus(target);
-			setDetail(await api.inspect(b.project, row.id, b.epoch));
+			setDetail(await api.inspect(b.project, row.id));
 		} catch (e) {
 			setError(message(e));
 		} finally {
@@ -163,10 +163,7 @@ export default function Planner({
 				</div>
 				<div className="links">
 					{canEdit && b && (
-						<button
-							type="button"
-							onClick={() => setEditing({ epoch: b.epoch, unit: row.id })}
-						>
+						<button type="button" onClick={() => setEditing({ unit: row.id })}>
 							Edit chapter
 						</button>
 					)}
@@ -237,7 +234,7 @@ export default function Planner({
 						type="button"
 						className="primary"
 						disabled={busy}
-						onClick={() => setEditing({ epoch: b.epoch })}
+						onClick={() => setEditing({})}
 					>
 						New chapter
 					</button>

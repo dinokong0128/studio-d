@@ -7,7 +7,7 @@ export const axis = z.enum(["chronology", "publication", "work"]);
 const target = { project: id, axis };
 const token = { epoch: num, version: num };
 const cursor = z.strictObject({
-	...token,
+	version: num,
 	query: z.string().max(4096),
 	rank: num,
 	id,
@@ -34,7 +34,7 @@ export const move = z.strictObject({
 	before: id.nullable(),
 	command: id,
 });
-export const inspect = z.strictObject({ project: id, unit: id, epoch: num });
+export const inspect = z.strictObject({ project: id, unit: id });
 const row = z.object({
 	id,
 	rank: num.nullable(),
@@ -116,48 +116,61 @@ const text = z
 	.refine((x) => !!x.trim() && !x.includes("\0"));
 const content = { title, synopsis: z.string().max(4000), text };
 const instant = { day: z.int().min(-1000000).max(1000000) };
+// The chapter state an edit was based on, as returned in its sheet.
+const base = z.string().regex(/^[a-f0-9]{64}$/);
+const chapter = { unit: id, base };
 export const authorCommand = z.strictObject({
 	project: id,
-	epoch: num,
 	change: z.discriminatedUnion("kind", [
-		z.strictObject({ kind: z.literal("create"), ...content, ...instant }),
-		z.strictObject({ kind: z.literal("edit"), unit: id, ...content }),
+		z.strictObject({
+			kind: z.literal("create"),
+			unit: id,
+			...content,
+			...instant,
+		}),
+		z.strictObject({ kind: z.literal("edit"), ...chapter, ...content }),
 		z.strictObject({
 			kind: z.literal("approve"),
-			unit: id,
+			...chapter,
 			plan: id,
 			manuscript: id,
 		}),
 		z.strictObject({
 			kind: z.literal("time"),
-			unit: id,
+			...chapter,
 			...instant,
 			reason: title,
 		}),
 		z.strictObject({
 			kind: z.literal("requires"),
-			unit: id,
+			...chapter,
 			target: id,
 			active: z.boolean(),
 			reason: title,
 		}),
-		z.strictObject({ kind: z.literal("line"), unit: id, name: title }),
+		z.strictObject({
+			kind: z.literal("line"),
+			...chapter,
+			line: id,
+			name: title,
+		}),
 		z.strictObject({
 			kind: z.literal("membership"),
-			unit: id,
+			...chapter,
 			line: id,
 			active: z.boolean(),
 			reason: title,
 		}),
 		z.strictObject({
 			kind: z.literal("work"),
-			unit: id,
+			...chapter,
 			state: z.enum(["open", "completed", "blocked"]),
 			reason: title,
 		}),
 		z.strictObject({
 			kind: z.literal("shot"),
-			unit: id,
+			...chapter,
+			attempt: id,
 			manuscript: id,
 			paragraph: z.int().nonnegative(),
 			intent: title,
@@ -168,7 +181,6 @@ export const authorCommand = z.strictObject({
 export type AuthorCommand = z.infer<typeof authorCommand>;
 export const sheetQuery = z.strictObject({
 	project: id,
-	epoch: num,
 	unit: id.optional(),
 });
 export const authorSheet = z.object({
@@ -177,6 +189,7 @@ export const authorSheet = z.object({
 	draft: z
 		.object({
 			unit: id,
+			base,
 			plan: id,
 			manuscript: id,
 			title,
