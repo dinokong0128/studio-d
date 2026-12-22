@@ -47,7 +47,7 @@ const packet = z.strictObject({
 	project: z.uuid(),
 	cutoff: z.iso.datetime(),
 	exclusions: z.literal("identities,credentials,leases,jobs,grants,logs"),
-	inventory: z.record(
+	inventory: z.partialRecord(
 		z.enum(inventory),
 		z.strictObject({
 			count: z.int().nonnegative(),
@@ -55,7 +55,7 @@ const packet = z.strictObject({
 			digest: hash,
 		}),
 	),
-	records: z.record(z.enum(inventory), z.array(z.string())),
+	records: z.partialRecord(z.enum(inventory), z.array(z.string())),
 	files: z.array(
 		z.strictObject({
 			digest: hash,
@@ -65,13 +65,21 @@ const packet = z.strictObject({
 	),
 });
 
+// An archive lists the tables that existed at its own migration.
+async function present(tx: TransactionSql) {
+	const rows =
+		await tx`select tablename from pg_tables where schemaname=current_schema()`;
+	const names = new Set(rows.map((r) => r.tablename));
+	return inventory.filter((table) => names.has(table));
+}
+
 // Keep PostgreSQL's exact bigint and microsecond values. Recompute generated columns on load.
 const structural = new Set(["unit_time", "storyline_member", "unit_link"]);
 const additions = ["version", "active", "changed_by", "reason"];
 async function records(tx: TransactionSql, legacy = false) {
 	await tx`set local time zone 'UTC'`;
 	const result = {} as Record<Table, string[]>;
-	for (const table of inventory) {
+	for (const table of await present(tx)) {
 		// Keep pre-F1c studio-d/1 history byte-identical when there is no receipt.
 		const record =
 			legacy && structural.has(table)
@@ -171,12 +179,12 @@ async function verify(tx: TransactionSql, s: Scope, root: string) {
 
 function summarize(graph: Record<Table, string[]>) {
 	return Object.fromEntries(
-		inventory.map((table) => {
-			const encoded = canonical(graph[table]);
+		Object.entries(graph).map(([table, rows]) => {
+			const encoded = canonical(rows);
 			return [
 				table,
 				{
-					count: graph[table].length,
+					count: rows.length,
 					size: Buffer.byteLength(encoded),
 					digest: sha(encoded),
 				},
@@ -185,6 +193,7 @@ function summarize(graph: Record<Table, string[]>) {
 	);
 }
 
+export class ArchiveLimit extends Error {}
 export async function exportProject(
 	tx: TransactionSql,
 	s: Scope,
@@ -209,7 +218,8 @@ export async function exportProject(
 		files: await verify(tx, s, root),
 	});
 	const archive = Buffer.from(canonical(data));
-	if (archive.length > 32 * 1024 * 1024) throw Error("Local archive limit");
+	if (archive.length > 32 * 1024 * 1024)
+		throw new ArchiveLimit("Local archive limit");
 	return { archive, digest: sha(archive) };
 }
 // Destination is a fresh migrated namespace with only the trusted owner provisioned.
@@ -227,6 +237,24 @@ export async function restoreProject(
 	);
 }
 
+// Version 1 predates migration 0013 and carries no fingerprint of its own.
+export function wrapBackup(archive: Buffer, version: string) {
+	return Buffer.concat([
+		Buffer.from(`studio-local-backup/2 ${version}\n`),
+		archive,
+	]);
+}
+export function unwrapBackup(backup: Buffer, expected: string) {
+	if (backup.length > 34 * 1024 * 1024 || sha(backup) !== expected)
+		throw Error("Untrusted backup");
+	const end = backup.indexOf(10);
+	const header = /^studio-local-backup\/(?:1|2 ([a-f0-9]{64}))$/.exec(
+		backup.subarray(0, Math.max(end, 0)).toString(),
+	);
+	if (!header) throw Error("Not a local backup");
+	return { version: header[1], archive: backup.subarray(end + 1) };
+}
+
 // A working backup is a separate owner-selected operation. Ordinary archives
 // always receive an immutable pause receipt, even after recovery is enabled.
 export async function recoverLocal(
@@ -236,13 +264,7 @@ export async function recoverLocal(
 	backup: Buffer,
 	expected: string,
 ) {
-	const copy = Buffer.from(backup);
-	if (copy.length > 34 * 1024 * 1024 || sha(copy) !== expected)
-		throw Error("Untrusted backup");
-	const header = Buffer.from("studio-local-backup/1\n");
-	if (!copy.subarray(0, header.length).equals(header))
-		throw Error("Not a local backup");
-	const bytes = copy.subarray(header.length);
+	const { archive: bytes } = unwrapBackup(Buffer.from(backup), expected);
 	return tx.savepoint((inner) =>
 		loadArchive(inner, s, root, bytes, sha(bytes), true),
 	);
@@ -266,7 +288,10 @@ async function loadArchive(
 	)
 		throw Error("Invalid encoding or scope");
 	const legacy = data.format === "studio-d/1";
-	const graph = data.records;
+	const graph = data.records as Record<Table, string[]>;
+	const tables = await present(tx);
+	if (seal(Object.keys(graph).sort()) !== seal([...tables].sort()))
+		throw Error("Archive needs its original migrations");
 	if (seal(summarize(graph)) !== seal(data.inventory))
 		throw Error("Inventory mismatch");
 	if (
@@ -274,7 +299,7 @@ async function loadArchive(
 		graph.stored_blob.length !== data.files.length
 	)
 		throw Error("Incomplete archive");
-	for (const table of inventory) {
+	for (const table of tables) {
 		const unique = new Set(graph[table]);
 		if (unique.size !== graph[table].length) throw Error("Duplicate records");
 		for (const line of unique) {
@@ -329,7 +354,7 @@ async function loadArchive(
 				Buffer.from(file.base64, "base64"),
 				{ mode: 0o600, flag: "wx", flush: true },
 			);
-		for (const table of inventory) {
+		for (const table of tables) {
 			if (table === "project" || table === "approval_event") continue;
 			if (structural.has(table) && !legacy) {
 				if (table === "unit_link")
