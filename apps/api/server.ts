@@ -6,8 +6,25 @@ import {
 	validatorCompiler,
 	type ZodTypeProvider,
 } from "fastify-type-provider-zod";
-import { health } from "@studio/contracts";
-export async function server(check: () => Promise<void>) {
+import { planning, Denied, type Grant } from "./planning.ts";
+import { PlannerConflict } from "@studio/infrastructure";
+import {
+	health,
+	authorCommand,
+	sheetQuery,
+	authorSheet,
+	written,
+	board,
+	query,
+	inspect,
+	workspace,
+	move,
+	receipt,
+} from "@studio/contracts";
+export async function server(
+	check: () => Promise<void>,
+	grants?: ReadonlyMap<string, Grant>,
+) {
 	const app = Fastify({ logger: true }).withTypeProvider<ZodTypeProvider>();
 	app.setValidatorCompiler(validatorCompiler);
 	app.setSerializerCompiler(serializerCompiler);
@@ -18,6 +35,80 @@ export async function server(check: () => Promise<void>) {
 		},
 		transform: jsonSchemaTransform,
 	});
+	if (grants) {
+		const access = (auth: string | undefined, project: string) => {
+			const g = auth?.startsWith("Bearer ")
+				? grants.get(auth.slice(7))
+				: undefined;
+			if (!g) throw new Denied();
+			return planning(g, project);
+		};
+		app.setErrorHandler((error, _, reply) => {
+			if (
+				error instanceof Error &&
+				"code" in error &&
+				error.code === "23514" &&
+				error.message === "cycle"
+			) {
+				reply.code(422).send({ error: "Dependency cycle" });
+				return;
+			}
+			const status =
+				error instanceof Denied
+					? 403
+					: error instanceof PlannerConflict
+						? 409
+						: error instanceof Error && "validation" in error
+							? 400
+							: 500;
+			reply.code(status).send({
+				error:
+					status === 409
+						? "Refresh board"
+						: status === 403
+							? "Unavailable"
+							: status === 400
+								? "Invalid request"
+								: "Request failed",
+			});
+		});
+		app.post(
+			"/planner/sheet",
+			{ schema: { body: sheetQuery, response: { 200: authorSheet } } },
+			(req) =>
+				access(req.headers.authorization, req.body.project).sheet(
+					req.body.epoch,
+					req.body.unit,
+				),
+		);
+		app.post(
+			"/planner/edit",
+			{ schema: { body: authorCommand, response: { 200: written } } },
+			(req) =>
+				access(req.headers.authorization, req.body.project).edit(req.body),
+		);
+		app.post(
+			"/planner/read",
+			{ schema: { body: query, response: { 200: board } } },
+			(req) =>
+				access(req.headers.authorization, req.body.project).read(req.body),
+		);
+		app.post(
+			"/planner/unit",
+			{ schema: { body: inspect, response: { 200: workspace } } },
+			(req) =>
+				access(req.headers.authorization, req.body.project).inspect(
+					req.body.unit,
+					req.body.epoch,
+				),
+		);
+		app.post(
+			"/planner/move",
+			{ schema: { body: move, response: { 200: receipt } } },
+			(req) =>
+				access(req.headers.authorization, req.body.project).move(req.body),
+		);
+	}
 	app.get(
 		"/health",
 		{ schema: { response: { 200: health, 503: health } } },

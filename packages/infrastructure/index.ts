@@ -17,3 +17,12 @@ export async function probe() {
 	const rows = await db.execute(sql`select id from foundation where id=1`);
 	if (rows.length !== 1) throw new Error("Missing foundation marker");
 }
+export { planner, PlannerConflict } from "./planner.ts";
+export { authorize, type Scope } from "./manuscript.ts";
+export type { TransactionSql } from "postgres";
+export { runtimeSetup } from "./runtime.ts";
+export { manuscripts } from "./manuscript.ts";
+export { knowledge } from "./knowledge.ts";
+export { contexts, shotRequirements, type Shot } from "./context.ts";
+export { importFile, locate, parseText } from "./imports.ts";
+export { sha } from "./blobs.ts";

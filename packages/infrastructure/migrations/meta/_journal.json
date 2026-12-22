@@ -36,6 +36,62 @@
 			"when": 1798156800000,
 			"tag": "0004_knowledge",
 			"breakpoints": true
+		},
+		{
+			"idx": 5,
+			"version": "7",
+			"when": 1798243200000,
+			"tag": "0005_imports",
+			"breakpoints": true
+		},
+		{
+			"idx": 6,
+			"version": "7",
+			"when": 1798329600000,
+			"tag": "0006_context",
+			"breakpoints": true
+		},
+		{
+			"idx": 7,
+			"version": "7",
+			"when": 1798416000000,
+			"tag": "0007_restore",
+			"breakpoints": true
+		},
+		{
+			"idx": 8,
+			"version": "7",
+			"when": 1798502400000,
+			"tag": "0008_move",
+			"breakpoints": true
+		},
+		{
+			"idx": 9,
+			"version": "7",
+			"when": 1798588800000,
+			"tag": "0009_stabilize",
+			"breakpoints": true
+		},
+		{
+			"idx": 10,
+			"version": "7",
+			"when": 1798675200000,
+			"tag": "0010_runtime",
+			"breakpoints": true
+		},
+		{
+			"idx": 11,
+			"version": "7",
+			"when": 1798761600000,
+			"tag": "0011_corrections",
+			"breakpoints": true
+		},
+		{
+			"idx": 12,
+			"version": "7",
+			"when": 1798848000000,
+			"tag": "0012_list_scope",
+			"breakpoints": true
 		}
 	]
 }

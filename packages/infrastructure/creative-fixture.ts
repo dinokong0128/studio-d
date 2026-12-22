@@ -1,3 +1,5 @@
+import { scopedSetup } from "./scoped-role.ts";
+export { scopedSetup } from "./scoped-role.ts";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { readMigrationFiles } from "drizzle-orm/migrator";
@@ -5,9 +7,24 @@ import type { TransactionSql } from "postgres";
 import { client } from "./index.ts";
 import { authorize, type Scope } from "./manuscript.ts";
 
-export async function fixture(t: TestContext) {
+export async function fixture(
+	t: Pick<TestContext, "after">,
+	destination?: Scope,
+) {
+	const pool = await createSyntheticSchema(destination);
+	t.after(async () => {
+		try {
+			await pool.drop();
+		} finally {
+			if (!destination) await client.end();
+		}
+	});
+	return pool;
+}
+
+export async function createSyntheticSchema(destination?: Scope) {
 	const name = `domain_${randomUUID().replaceAll("-", "")}`;
-	const a = {
+	const a = destination ?? {
 		tenant: randomUUID(),
 		actor: randomUUID(),
 		project: randomUUID(),
@@ -36,32 +53,20 @@ export async function fixture(t: TestContext) {
 			await tx`insert into principal values (${actor},'synthetic',${actor},'human')`;
 			await tx`insert into tenant_membership values (${tenant},${actor},'owner')`;
 		}
-		for (const { tenant, project, actor } of scopes)
+		for (const { tenant, project, actor } of destination ? [] : scopes)
 			await tx`insert into project(tenant_id,id,name,created_by) values(${tenant},${project},'Test',${actor})`;
-		await tx`create role ${tx(name)} nologin nobypassrls`;
-		await tx`grant usage on schema ${tx(name)} to ${tx(name)}`;
-		await tx`grant select on all tables in schema ${tx(name)} to ${tx(name)}`;
-		await tx`revoke select on tenant from ${tx(name)}`;
-		await tx`grant update(planner_epoch) on project to ${tx(name)}`;
-		await tx`grant insert on artifact,revision,approval_event to ${tx(name)}`;
-		await tx`grant insert on creative_entity,story_time,unit_time,knowledge_claim,canon_choice,universe,continuity,unit_kind,story_unit,storyline,storyline_member,unit_link,order_list,order_entry,order_change,unit_observation to ${tx(name)}`;
-		await tx`grant update(parent_id,archived_at) on story_unit to ${tx(name)}`;
-		await tx`grant update(version) on order_list to ${tx(name)}`;
-		await tx`grant update(rank) on order_entry to ${tx(name)}`;
-		await tx`grant update(id) on artifact to ${tx(name)}`;
-	});
-	t.after(async () => {
-		try {
-			await client`drop schema ${client(name)} cascade`;
-			await client`drop role ${client(name)}`;
-		} finally {
-			await client.end();
+		if (destination) {
+			await tx`grant select,update on sequence unit_observation_seq_seq,canon_choice_seq_seq to ${tx(name)}`;
+			await tx`grant insert on project,restore_receipt to ${tx(name)}`;
 		}
 	});
-	async function setup(tx: TransactionSql) {
-		await tx`set local search_path to ${tx(name)}`;
-		await tx`set local role ${tx(name)}`;
+	async function drop() {
+		await client.begin(async (tx) => {
+			await tx`drop schema ${tx(name)} cascade`;
+			await tx`drop role ${tx(name)}`;
+		});
 	}
+	const setup = scopedSetup(name);
 	function run<T>(scope: Scope, fn: (tx: TransactionSql) => Promise<T>) {
 		return client.begin(async (tx) => {
 			await setup(tx);
@@ -69,5 +74,5 @@ export async function fixture(t: TestContext) {
 			return fn(tx);
 		});
 	}
-	return { scopes, run, setup };
+	return { scopes, run, setup, name, drop };
 }
