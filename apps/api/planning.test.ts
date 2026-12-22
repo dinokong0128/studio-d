@@ -269,5 +269,62 @@ test("DIN-88 scoped planner", async (t) => {
 				assert.equal((await post("unit", unit)).statusCode, 403);
 			},
 		);
+		await t.test(
+			`${data.name} · archived slots survive moves and reactivation`,
+			async () => {
+				const lifecycle = (action: "archive" | "reactivate") =>
+					f.run(s, async (tx) =>
+						(await planner(tx, s, continuity))[action](u[5]),
+					);
+				await lifecycle("archive");
+				const snapshot = await read();
+				const move = {
+					...m,
+					unit: u[7],
+					before: u[4],
+					epoch: snapshot.epoch,
+					version: snapshot.version,
+					command: uuid(),
+				};
+				assert.equal((await post("move", move)).statusCode, 200);
+				await lifecycle("reactivate");
+				const restored = await read({ limit: "all" });
+				assert.deepEqual(ids(restored).slice(0, 5), [
+					u[2],
+					u[7],
+					u[5],
+					u[4],
+					u[6],
+				]);
+				assert.equal((await post("move", move)).statusCode, 200);
+				assert.deepEqual(await read({ limit: "all" }), restored);
+			},
+		);
+		await t.test(
+			`${data.name} · only live dependents prevent archival`,
+			async () => {
+				const change = (action: "archive" | "reactivate", i: number) =>
+					f.run(s, async (tx) =>
+						(await planner(tx, s, continuity))[action](u[i]),
+					);
+				await f.run(s, async (tx) => {
+					const p = await planner(tx, s, continuity);
+					await p.link(u[7], u[6], "requires");
+					await p.link(u[9], u[6], "requires");
+				});
+				await change("archive", 7);
+				await assert.rejects(change("archive", 6), /prerequisite/);
+				await change("archive", 9);
+				await change("archive", 6);
+				await assert.rejects(change("reactivate", 7), /prerequisite/);
+				await change("reactivate", 6);
+				await change("reactivate", 7);
+				assert.ok(
+					(
+						await read({ axis: "work", limit: "all" })
+					).excluded.blocked.includes(u[7]),
+				);
+			},
+		);
 	}
 });

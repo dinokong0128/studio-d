@@ -62,22 +62,10 @@ export async function createSyntheticSchema(destination?: Scope) {
 		}
 		for (const { tenant, project, actor } of destination ? [] : scopes)
 			await tx`insert into project(tenant_id,id,name,created_by) values(${tenant},${project},'Test',${actor})`;
-		await tx`create role ${tx(name)} nologin nobypassrls`;
-		await tx`grant usage on schema ${tx(name)} to ${tx(name)}`;
-		await tx`grant select on all tables in schema ${tx(name)} to ${tx(name)}`;
-		await tx`revoke select on tenant from ${tx(name)}`;
-		await tx`grant update(planner_epoch) on project to ${tx(name)}`;
-		await tx`grant insert on shot_attempt,stored_blob,blob_repair,source_binding,source_snapshot,source_observation,source_attachment,source_span to ${tx(name)}`;
 		if (destination) {
 			await tx`grant select,update on sequence unit_observation_seq_seq,canon_choice_seq_seq to ${tx(name)}`;
 			await tx`grant insert on project,restore_receipt to ${tx(name)}`;
 		}
-		await tx`grant insert on artifact,revision,approval_event to ${tx(name)}`;
-		await tx`grant insert on creative_entity,story_time,unit_time,knowledge_claim,canon_choice,universe,continuity,unit_kind,story_unit,storyline,storyline_member,unit_link,order_list,order_entry,order_change,unit_observation to ${tx(name)}`;
-		await tx`grant update(parent_id,archived_at) on story_unit to ${tx(name)}`;
-		await tx`grant update(version) on order_list to ${tx(name)}`;
-		await tx`grant update(rank) on order_entry to ${tx(name)}`;
-		await tx`grant update(id) on artifact to ${tx(name)}`;
 	});
 	async function drop() {
 		await client.begin(async (tx) => {

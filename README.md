@@ -65,3 +65,11 @@ The first launch creates a private directory with a workspace descriptor and sou
 Session files and bearer grants rotate on each launch. Reconnect stdio with the newly printed file. The browser starts at the first project each time. Saved ranks, revisions, spans and command history stay in PostgreSQL. Omitting --workspace keeps the original disposable preview behavior. Only use synthetic data on a trusted machine.
 
 The built-service smoke test now also launches the planner twice and verifies a saved move, exact evidence, replay and credential rotation in a temporary workspace.
+
+### Local runtime role and optional planner API
+
+Migration 0010 requires a migration principal with CREATEROLE and creates a NOLOGIN role named studio_app_<database OID> in the cluster. Reserve this name for this database. Use a trusted launcher with permission to SET ROLE. The API sets the role locally inside each transaction and checks project ownership with row security active. Restores use separate isolated privileges. The synthetic schemas use the same grant definitions.
+
+The normal API leaves planner access disabled unless a trusted local launcher supplies STUDIO_LOCAL_SESSION as JSON with a fresh UUIDv4 token, tenant, project, actor and continuity UUIDs, board name and optional writable flag (default false). Use only synthetic projects and a loopback database. Never save the token in a descriptor, source file or log. Restart without that session to revoke access. This is a local development capability. Production authentication and database login provisioning remain separate work.
+
+Reordering preserves archived slots. Archive inactive branches from dependents toward their prerequisites. Reopen unfinished prerequisites first. Archiving never implies completion.

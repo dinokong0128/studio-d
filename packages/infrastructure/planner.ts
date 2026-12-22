@@ -60,6 +60,13 @@ and continuity_id=${c} and id=${id} and archived_at is null returning id`;
 		},
 		async reactivate(id: string) {
 			await lockProject();
+			const [missing] =
+				await tx`select 1 from unit_link l join story_unit target
+ on target.tenant_id=l.tenant_id and target.project_id=l.project_id and target.id=l.target_id
+ where l.unit_id=${id} and l.continuity_id=${c} and l.kind='requires' and target.archived_at is not null
+ and not exists(select 1 from current_status s where s.unit_id=l.target_id and s.axis='work' and s.state='completed') limit 1`;
+			if (missing)
+				throw new PlannerConflict("Reactivate unfinished prerequisite first");
 			const rows =
 				await tx`update story_unit set archived_at=null where tenant_id=${tenant} and project_id=${project} and continuity_id=${c} and id=${id} and archived_at is not null returning id`;
 			if (!rows.length)
@@ -68,7 +75,9 @@ and continuity_id=${c} and id=${id} and archived_at is null returning id`;
 		async archive(id: string) {
 			await lockProject();
 			const [required] =
-				await tx`select 1 from unit_link l where l.target_id=${id} and l.continuity_id=${c}
+				await tx`select 1 from unit_link l join story_unit dependent
+ on dependent.tenant_id=l.tenant_id and dependent.project_id=l.project_id and dependent.id=l.unit_id
+ where dependent.archived_at is null and l.target_id=${id} and l.continuity_id=${c}
  and l.kind='requires' and not exists(select from current_status s where s.unit_id=l.target_id and s.axis='work' and s.state='completed') limit 1`;
 			if (required)
 				throw new PlannerConflict("Unfinished prerequisite is still required");
@@ -147,10 +156,11 @@ values(${tenant},${project},${c},${id},${board},${axis})`;
 			await tx`insert into order_change(tenant_id,project_id,continuity_id,list_id,version,actor_id,previous,placement,command_id,command_body)
 values(${tenant},${project},${c},${list},${row.version},${actor},
 ${JSON.stringify(previous.map((r) => r.unit_id))}::text::jsonb,${JSON.stringify(ids)}::text::jsonb,${receipt?.id ?? null},${receipt?.body ?? null}::text::jsonb)`;
-			await tx`update order_entry set rank=null where tenant_id=${tenant} and project_id=${project} and list_id=${list}`;
+			await tx`update order_entry set rank=null where tenant_id=${tenant} and project_id=${project} and list_id=${list}
+ and rank is not null and unit_id not in (select value::uuid from jsonb_array_elements_text(${JSON.stringify(ids)}::text::jsonb))`;
 			await tx`insert into order_entry(tenant_id,project_id,continuity_id,list_id,unit_id,rank)
 select ${tenant},${project},${c},${list},id::uuid,n*1024 from jsonb_array_elements_text(${JSON.stringify(ids)}::text::jsonb) with ordinality e(id,n)
-on conflict(tenant_id,project_id,list_id,unit_id) do update set rank=excluded.rank`;
+on conflict(tenant_id,project_id,list_id,unit_id) do update set rank=excluded.rank where order_entry.rank is distinct from excluded.rank`;
 		},
 		// One statement pins the token, projections, exclusions and results to the same MVCC snapshot.
 		async next(

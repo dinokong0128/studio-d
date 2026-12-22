@@ -20,3 +20,4 @@ export async function probe() {
 export { planner, PlannerConflict } from "./planner.ts";
 export { authorize, type Scope } from "./manuscript.ts";
 export type { TransactionSql } from "postgres";
+export { runtimeSetup } from "./runtime.ts";

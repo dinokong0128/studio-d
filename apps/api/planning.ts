@@ -72,8 +72,7 @@ export function planning(g: Grant, project: string) {
 				}
 				const lines =
 					await tx`select id,name,role from storyline where continuity_id=${c} order by name,id`;
-				const parents =
-					await tx`with parents as materialized (
+				const parents = await tx`with parents as materialized (
  select distinct parent_id from story_unit where continuity_id=${c} and archived_at is null and parent_id is not null
 ), approved as materialized (
  select artifact_id,body from effective_revision where kind='story_plan' and decision='approve'
@@ -139,8 +138,10 @@ export function planning(g: Grant, project: string) {
 					if (current.epoch !== m.epoch || l.version !== m.version)
 						throw new PlannerConflict();
 					const rows =
-						await tx`select unit_id from order_entry e join story_unit u on u.id=e.unit_id where e.list_id=${m.list} and rank is not null and u.archived_at is null order by rank`;
-					const ids = rows.map((r) => String(r.unit_id));
+						await tx`select e.unit_id, u.archived_at is not null as hidden from order_entry e join story_unit u on u.tenant_id=e.tenant_id and u.project_id=e.project_id and u.id=e.unit_id where e.list_id=${m.list} and rank is not null order by rank`;
+					const ids = rows
+						.filter((r) => !r.hidden)
+						.map((r) => String(r.unit_id));
 					const next = ids.filter((x) => x !== m.unit);
 					const pos = m.before === null ? next.length : next.indexOf(m.before);
 					if (ids.length === next.length || pos < 0) throw new Denied();
@@ -148,7 +149,12 @@ export function planning(g: Grant, project: string) {
 					next.splice(pos, 0, m.unit);
 					if (!write) return null;
 					const p = await planner(tx, scope, c);
-					await p.reorder(m.list, m, next, { id: m.command, body });
+					// Move among active entries only. Archived slots retain their position.
+					let active = 0;
+					const placement = rows.map((r) =>
+						r.hidden ? String(r.unit_id) : next[active++],
+					);
+					await p.reorder(m.list, m, placement, { id: m.command, body });
 					return result(String(BigInt(m.version) + 1n));
 				});
 			const prior = await attempt(false);

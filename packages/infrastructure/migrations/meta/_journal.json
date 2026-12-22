@@ -71,6 +71,13 @@
 			"when": 1798588800000,
 			"tag": "0009_stabilize",
 			"breakpoints": true
+		},
+		{
+			"idx": 10,
+			"version": "7",
+			"when": 1798675200000,
+			"tag": "0010_runtime",
+			"breakpoints": true
 		}
 	]
 }
