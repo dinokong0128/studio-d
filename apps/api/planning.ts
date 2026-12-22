@@ -73,10 +73,15 @@ export function planning(g: Grant, project: string) {
 				const lines =
 					await tx`select id,name,role from storyline where continuity_id=${c} order by name,id`;
 				const parents =
-					await tx`select u.id,coalesce(e.body,d.body)->>'title' title from story_unit u
- left join effective_revision e on e.artifact_id=u.plan_id and e.decision='approve'
+					await tx`with parents as materialized (
+ select distinct parent_id from story_unit where continuity_id=${c} and archived_at is null and parent_id is not null
+), approved as materialized (
+ select artifact_id,body from effective_revision where kind='story_plan' and decision='approve'
+)
+ select u.id,coalesce(e.body,d.body)->>'title' title from story_unit u
+ join parents on parents.parent_id=u.id left join approved e on e.artifact_id=u.plan_id
  left join lateral(select body from revision where artifact_id=u.plan_id order by revision_no desc limit 1)d on true
- where u.continuity_id=${c} and u.archived_at is null and exists(select from story_unit where parent_id=u.id and archived_at is null) order by title,u.id`;
+ where u.continuity_id=${c} and u.archived_at is null order by title,u.id`;
 				return board.parse({
 					...page,
 					project,

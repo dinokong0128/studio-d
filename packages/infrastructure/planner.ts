@@ -152,8 +152,16 @@ with recursive subtree(id) as (
  select l.id,l.version::text version,p.planner_epoch::text epoch from order_list l join project p
  on p.tenant_id=l.tenant_id and p.id=l.project_id where l.tenant_id=${tenant} and l.project_id=${project}
  and l.id=${list} and l.continuity_id=${c} and l.axis=${axis}
+), decisions as materialized (
+ select tenant_id,project_id,artifact_id,revision_id,event_id,decision,body->>'title' title
+ from effective_revision where tenant_id=${tenant} and project_id=${project} and kind in ('story_plan','manuscript')
+), heads as materialized (
+ select distinct on (artifact_id) artifact_id,id,body->>'title' title from revision
+ where tenant_id=${tenant} and project_id=${project} and kind='story_plan' order by artifact_id,revision_no desc
+), placements as materialized (
+ select unit_id,rank from order_entry where tenant_id=${tenant} and project_id=${project} and list_id=${list}
 ), units as (
- select u.id,e.rank,coalesce(r.body,d.body)->>'title' title,r.revision_id plan,d.id latest,u.kind,u.parent_id,m.revision_id manuscript_revision,
+ select u.id,e.rank,coalesce(r.title,d.title) title,r.revision_id plan,d.id latest,u.kind,u.parent_id,m.revision_id manuscript_revision,
  r.event_id approval,
  case when m.decision='approve' then 'approved' when m.decision='revoke' then 'stale'
  when exists(select from revision d where d.tenant_id=u.tenant_id and d.project_id=u.project_id and d.artifact_id=u.manuscript_id) then 'draft' else 'absent' end manuscript,
@@ -161,16 +169,16 @@ with recursive subtree(id) as (
  exists(select from unit_link l where l.tenant_id=u.tenant_id and l.project_id=u.project_id and l.unit_id=u.id and l.kind='requires'
  and not exists(select from current_status done where done.tenant_id=u.tenant_id and done.project_id=u.project_id and done.unit_id=l.target_id and done.axis='work' and done.state='completed')) blocked
  from story_unit u cross join board
- left join order_entry e on e.tenant_id=u.tenant_id and e.project_id=u.project_id and e.unit_id=u.id and e.list_id=board.id
- left join effective_revision r on r.tenant_id=u.tenant_id and r.project_id=u.project_id and r.artifact_id=u.plan_id and r.decision='approve'
- left join lateral (select id,body from revision where tenant_id=u.tenant_id and project_id=u.project_id and artifact_id=u.plan_id order by revision_no desc limit 1) d on true
- left join effective_revision m on m.tenant_id=u.tenant_id and m.project_id=u.project_id and m.artifact_id=u.manuscript_id
+ left join placements e on e.unit_id=u.id
+ left join decisions r on r.tenant_id=u.tenant_id and r.project_id=u.project_id and r.artifact_id=u.plan_id and r.decision='approve'
+ left join heads d on d.artifact_id=u.plan_id
+ left join decisions m on m.tenant_id=u.tenant_id and m.project_id=u.project_id and m.artifact_id=u.manuscript_id
  left join lateral (select max(state) filter(where axis='art') art,max(state) filter(where axis='publication') publication,
  max(state) filter(where axis='work') work from current_status where tenant_id=u.tenant_id and project_id=u.project_id and unit_id=u.id) s on true
  where u.tenant_id=${tenant} and u.project_id=${project} and u.continuity_id=${c} and u.archived_at is null
  and (${filters.within ?? null}::uuid is null or u.id in (select id from subtree))
  and (${filters.storyline ?? null}::uuid is null or exists(select from storyline_member sm where sm.tenant_id=u.tenant_id and sm.project_id=u.project_id and sm.unit_id=u.id and sm.storyline_id=${filters.storyline ?? null}))
- and (${filters.search ?? ""}::text='' or strpos(lower(coalesce(r.body,d.body)->>'title'),lower(${filters.search ?? ""}))>0)
+ and (${filters.search ?? ""}::text='' or strpos(lower(coalesce(r.title,d.title)),lower(${filters.search ?? ""}))>0)
 ), classified as (
  select *,case when plan is null then 'tentative' when rank is null then 'unplaced'
  when ${axis}::text='work' and work='completed' then 'completed'

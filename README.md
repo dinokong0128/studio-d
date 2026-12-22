@@ -35,3 +35,19 @@ Run each command in its own terminal.
 Stop processes with Ctrl+C. `docker compose down` retains data. Reapply migrations after pulling changes. The marker row is synthetic. No job queue, provider or creative content is required.
 
 See [Studio-D in Notion](https://app.notion.com/p/42e9085cab888150804dc0cfb42a4dc6) for engineering documentation and [Linear](https://linear.app/dino-kong/issue/DIN-84) for execution tracking.
+
+## Local Story Planner preview (DIN-88)
+
+Use the disposable loopback development database above with a role able to create temporary schemas and roles. From the repository root with Node 24 and pnpm 10.34.10, choose unused ports, then run
+
+```sh
+pnpm migrate
+pnpm build
+API_PORT=4156 WEB_PORT=3156 node apps/api/planner-demo.ts
+```
+
+Open http://127.0.0.1:3156 with the numeric host. Each preview creates two fresh 12-unit synthetic projects. Choose a universe and an axis, then select a title, text or source to inspect its history. Arrows move a placed unit before another visible unit in the full order. Use All remaining to move across pages. Refresh after a conflict. The browser acts as the local owner. Anyone with access to this machine's loopback interface can use this preview. Run it on a trusted development machine only.
+
+The optional stdio client starts with Node 24, the absolute path to apps/api/planner-stdio.ts and one absolute session file path printed by the preview. Use the corresponding project UUID with next_units. Treat the file as a private bearer grant. Never paste its contents into a conversation. move_unit requires an exact snapshot, a fresh command UUID and native Mac confirmation. Retry an uncertain move with the same arguments. Other platforms deny external writes. Remove the corresponding session file to revoke a client. Ctrl+C ends the session and removes its temporary schema, role and files. No host registration is required for the synthetic tests.
+
+The normal readiness processes remain independent. Run pnpm check with PostgreSQL available for the paired web adapter, HTTP and subprocess tests.

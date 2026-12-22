@@ -35,8 +35,8 @@ test("DIN-88 scoped planner", async (t) => {
 		const post = (path: string, payload: object, token: string = key) =>
 			app.inject({
 				method: "POST",
-				url: "/planner/" + path,
-				headers: { authorization: "Bearer " + token },
+				url: `/planner/${path}`,
+				headers: { authorization: `Bearer ${token}` },
 				payload,
 			});
 		const q = { project, axis: "publication", limit: 5 };
@@ -49,7 +49,7 @@ test("DIN-88 scoped planner", async (t) => {
 		const first = await read();
 		const unit = { project, unit: u[0], epoch: first.epoch };
 		await t.test(
-			data.name + " · S05/07/08 approvals, exact spans and gaps",
+			`${data.name} · S05/07/08 approvals, exact spans and gaps`,
 			async () => {
 				assert.deepEqual(ids(first), u.slice(0, 5));
 				assert.deepEqual(first.excluded.tentative, [u[11]]);
@@ -99,7 +99,7 @@ test("DIN-88 scoped planner", async (t) => {
 			before: u[3],
 		};
 		await t.test(
-			data.name + " · deny foreign, injected, expired and read-only commands",
+			`${data.name} · deny foreign, injected, expired and read-only commands`,
 			async () => {
 				for (const [path, body] of [
 					["read", q],
@@ -143,7 +143,7 @@ test("DIN-88 scoped planner", async (t) => {
 			},
 		);
 		await t.test(
-			data.name + " · replay, conflict, independent axes and archive",
+			`${data.name} · replay, conflict, independent axes and archive`,
 			async () => {
 				const before = await read({ axis: "chronology", limit: "all" });
 				const results = await Promise.all([post("move", m), post("move", m)]);

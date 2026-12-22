@@ -1,0 +1,249 @@
+* {
+	box-sizing: border-box;
+}
+.planner {
+	--forest: #13584c;
+	--line: #d6dfd9;
+	--ink: #163439;
+	color: var(--ink);
+	font-size: 15px;
+}
+.planner header,
+.toolbar,
+.filters,
+.summary,
+.bar,
+.planner nav,
+.moves,
+.tags,
+.pages,
+.links {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+.planner header,
+.summary,
+.bar {
+	justify-content: space-between;
+}
+.planner h1 {
+	font:
+		normal clamp(40px, 5vw, 66px) / 1 Georgia,
+		serif;
+	letter-spacing: -0.045em;
+	margin: 10px 0 24px;
+}
+.planner h2 {
+	font-size: 18px;
+	letter-spacing: -0.02em;
+	margin: 22px 0 16px;
+}
+.planner small {
+	color: #516863;
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.planner header small {
+	letter-spacing: 0.14em;
+	font-weight: 700;
+}
+.planner fieldset {
+	border: 0;
+	padding: 0;
+	margin: 0;
+	min-width: 0;
+}
+.planner button,
+.planner select,
+.planner input[type="search"] {
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: white;
+	padding: 10px 14px;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+	max-width: 100%;
+}
+.planner nav {
+	margin-right: auto;
+}
+.filters {
+	margin: 14px 0 6px;
+	padding-bottom: 20px;
+	border-bottom: 1px solid var(--line);
+	font-size: 14px;
+}
+.filters input[type="search"] {
+	flex: 1;
+	min-width: 135px;
+	cursor: text;
+}
+.filters label {
+	white-space: nowrap;
+	accent-color: var(--forest);
+}
+.planner article {
+	display: grid;
+	grid-template-columns: 54px minmax(150px, 1fr) 32% 180px 86px;
+	align-items: center;
+	gap: 12px;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: #fff;
+	padding: 15px;
+	margin-bottom: 8px;
+	overflow-wrap: anywhere;
+}
+.planner article[data-reason] {
+	background: #faf9f2;
+}
+.planner .title {
+	display: block;
+	text-align: left;
+	font-size: 17px;
+	font-weight: 650;
+	padding: 0;
+	border: 0;
+	background: transparent;
+}
+.tags {
+	font-size: 12px;
+	margin-top: 6px;
+	color: #636e6c;
+	gap: 6px;
+}
+.tags .ok,
+.tags .pending {
+	background: #e0f3e9;
+	color: #1f604b;
+	border-radius: 4px;
+	padding: 2px 6px;
+}
+.tags .pending,
+.planner [role="alert"] {
+	background: #fff0ca;
+	color: #814811;
+	padding: 6px;
+}
+.states {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 14px;
+	font-size: 12px;
+	color: #526864;
+}
+.states b {
+	display: block;
+	color: var(--ink);
+	font-size: 13px;
+}
+.planner .links button,
+.planner .moves button {
+	padding: 7px 8px;
+	font-size: 13px;
+}
+.planner .moves button {
+	font-size: 17px;
+}
+.planner button:disabled {
+	opacity: 0.34;
+	cursor: default;
+}
+.planner .toolbar nav button {
+	text-transform: capitalize;
+}
+.planner button:hover:not(:disabled),
+.planner select:hover {
+	border-color: #13584c;
+	background: #ecf5ec;
+}
+.planner button[aria-pressed="true"],
+.planner button[aria-pressed="true"]:hover:not(:disabled) {
+	background: var(--forest);
+	color: white;
+}
+.pages {
+	justify-content: flex-end;
+}
+.planner dialog {
+	color: inherit;
+	border: 0;
+	border-radius: 14px;
+	padding: 0 25px 16px;
+	max-width: min(94vw, 640px);
+	width: 100%;
+	max-height: 85vh;
+	overflow-wrap: anywhere;
+	scroll-padding-top: 80px;
+}
+.planner dialog::backdrop {
+	background: #10292988;
+}
+.planner dialog .bar {
+	position: sticky;
+	top: 0;
+	background: white;
+	padding: 14px 0;
+	border-bottom: 1px solid var(--line);
+	margin-bottom: 14px;
+}
+.planner a {
+	color: var(--forest);
+}
+.planner dialog p {
+	white-space: pre-wrap;
+}
+.revision {
+	padding: 16px;
+	border-left: 3px solid var(--forest);
+	background: #f4f6f1;
+	margin-top: 12px;
+}
+.planner dialog .revision small {
+	display: block;
+	margin-top: 6px;
+}
+@media (max-width: 1020px) {
+	.planner article {
+		grid-template-columns: 44px 1fr auto;
+	}
+	.states,
+	.links {
+		grid-column: 2 / -1;
+	}
+	.moves {
+		grid-row: 1;
+		grid-column: 3;
+	}
+	.planner header {
+		margin-bottom: 14px;
+	}
+}
+@media (max-width: 550px) {
+	.planner article {
+		grid-template-columns: 1fr auto;
+	}
+	.states,
+	.links {
+		grid-column: 1 / -1;
+	}
+	.moves {
+		grid-column: 2;
+	}
+	.rank {
+		grid-column: 1 / -1;
+	}
+	.planner .toolbar nav button {
+		font-size: 13px;
+		padding: 8px;
+	}
+	.planner nav {
+		gap: 4px;
+	}
+	.summary {
+		margin-bottom: 8px;
+	}
+}
