@@ -100,7 +100,7 @@ export async function contexts(tx: TransactionSql, s: Scope, root: string) {
 			await tx`select u.manuscript_id, (m.precision='exact' and lo.precision='exact' and hi.precision='exact'
  and m.ordinal between lo.ordinal and hi.ordinal) valid_time
  from story_unit u join story_time m using(tenant_id,project_id,continuity_id)
- left join unit_time d on d.tenant_id=u.tenant_id and d.project_id=u.project_id and d.unit_id=u.id
+ left join current_unit_time d on d.tenant_id=u.tenant_id and d.project_id=u.project_id and d.unit_id=u.id
  left join story_time lo on lo.tenant_id=u.tenant_id and lo.project_id=u.project_id and lo.id=d.start_id
  left join story_time hi on hi.tenant_id=u.tenant_id and hi.project_id=u.project_id and hi.id=d.end_id
  where u.tenant_id=${tenant} and u.project_id=${project} and u.continuity_id=${continuity} and u.id=${unit}

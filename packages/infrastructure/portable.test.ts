@@ -20,6 +20,38 @@ test("DIN-80 offline archive", async (t) => {
 	const { run, root, s, shot, revision, file, reference, plot } = source;
 	const id = uuid(),
 		command = uuid();
+	await t.test(
+		"studio-d/1 rows without version metadata restore as initial statements",
+		async (t) => {
+			const dest = await fixture(t, s);
+			const target = await mkdtemp(join(tmpdir(), "legacy-"));
+			t.after(() => rm(target, { recursive: true, force: true }));
+			const old = JSON.parse((await snapshot(source, root)).archive.toString());
+			old.format = "studio-d/1";
+			const rows = await run(
+				s,
+				(tx) =>
+					tx`select jsonb_build_object('tenant_id',tenant_id,'project_id',project_id,'continuity_id',continuity_id,'unit_id',unit_id,'start_id',start_id,'end_id',end_id)::text as data from unit_time order by 1`,
+			);
+			old.records.unit_time = rows.map((r) => r.data);
+			assert.ok(rows.length);
+			const encoded = canonical(old.records.unit_time);
+			old.inventory.unit_time = {
+				size: Buffer.byteLength(encoded),
+				count: rows.length,
+				digest: sha(encoded),
+			};
+			const bytes = Buffer.from(canonical(old));
+			await client.begin(async (tx) => {
+				await dest.setup(tx);
+				await restoreProject(tx, s, target, bytes, sha(bytes));
+				assert.equal(
+					(await tx`select version from current_unit_time`)[0].version,
+					1,
+				);
+			});
+		},
+	);
 	await run(s, async (tx) => {
 		const repo = await manuscripts(tx, s);
 		const queued = await (await contexts(tx, s, root)).queue(id, shot);
@@ -32,8 +64,75 @@ test("DIN-80 offline archive", async (t) => {
 			[plot, shot.unit],
 			{ id: command, body: JSON.stringify({ source: "stdio" }) },
 		);
-		await p.storyline(uuid(), "Light", "main", [plot, shot.unit]);
+		const line = uuid();
+		await p.storyline(line, "Light", "main", [plot, shot.unit]);
 		await p.link(plot, shot.unit, "requires");
+
+		const stamp = async () => (await p.next(list.id, "publication", 1)).epoch;
+		const original = await stamp();
+		await p.correct(plot, original, "subplot split", {
+			kind: "membership",
+			line,
+			active: false,
+		});
+		await assert.rejects(
+			p.correct(plot, original, "stale", {
+				kind: "requires",
+				target: shot.unit,
+				active: false,
+			}),
+			/Stale structure/,
+		);
+		assert.deepEqual(
+			(await p.next(list.id, "publication", 5, { storyline: line })).items.map(
+				(r) => r.id,
+			),
+			[shot.unit],
+		);
+		await p.correct(plot, await stamp(), "restore subplot", {
+			kind: "membership",
+			line,
+			active: true,
+		});
+		await p.correct(plot, await stamp(), "reverse dependency", {
+			kind: "requires",
+			target: shot.unit,
+			active: false,
+		});
+		await p.link(shot.unit, plot, "requires");
+		const v = await stamp();
+		await assert.rejects(
+			tx.savepoint(async (sp) => {
+				await (await planner(sp, s, shot.continuity)).correct(
+					plot,
+					v,
+					"cycle",
+					{ kind: "requires", target: shot.unit, active: true },
+				);
+			}),
+			/cycle/,
+		);
+		const k = await knowledge(tx, s, shot.continuity);
+		const later = uuid();
+		await k.anchor(later, "later2", "Second dawn", 9999, "exact");
+		await p.correct(shot.unit, await stamp(), "move scene", {
+			kind: "time",
+			start: later,
+			end: later,
+		});
+		assert.deepEqual(
+			(await (await contexts(tx, s, root)).recheck(id)).reasons,
+			["unverified or out-of-range story moment"],
+		);
+		assert.equal(
+			(await (await contexts(tx, s, root)).history(id)).shot.moment,
+			shot.moment,
+		);
+		await p.correct(shot.unit, await stamp(), "return to original moment", {
+			kind: "time",
+			start: shot.moment,
+			end: shot.moment,
+		});
 		for (const state of ["open", "blocked", "completed"])
 			await p.observe(plot, { axis: "work", state, evidence: "human" });
 		for (const enabled of [true, false])

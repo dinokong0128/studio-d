@@ -41,7 +41,7 @@ const inventory = [
 type Table = (typeof inventory)[number];
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const packet = z.strictObject({
-	format: z.literal("studio-d/1"),
+	format: z.enum(["studio-d/1", "studio-d/2"]),
 	id: z.uuid(),
 	tenant: z.uuid(),
 	project: z.uuid(),
@@ -66,17 +66,21 @@ const packet = z.strictObject({
 });
 
 // Keep PostgreSQL's exact bigint and microsecond values. Recompute generated columns on load.
-async function records(tx: TransactionSql) {
+const structural = new Set(["unit_time", "storyline_member", "unit_link"]);
+const additions = ["version", "active", "changed_by", "reason"];
+async function records(tx: TransactionSql, legacy = false) {
 	await tx`set local time zone 'UTC'`;
 	const result = {} as Record<Table, string[]>;
 	for (const table of inventory) {
 		// Keep pre-F1c studio-d/1 history byte-identical when there is no receipt.
 		const record =
-			table === "order_change"
-				? tx`case when r.command_id is null then to_jsonb(r)-'command_id'-'command_body' else to_jsonb(r) end`
-				: tx`to_jsonb(r)`;
+			legacy && structural.has(table)
+				? tx`to_jsonb(r)-'version'-'active'-'changed_by'-'reason'`
+				: table === "order_change"
+					? tx`case when r.command_id is null then to_jsonb(r)-'command_id'-'command_body' else to_jsonb(r) end`
+					: tx`to_jsonb(r)`;
 		const rows =
-			await tx`select ${record}::text as data from ${tx(table)} r order by (${record})::text collate "C"`;
+			await tx`select (${record})::text as data from ${tx(table)} r order by (${record})::text collate "C"`;
 		result[table] = rows.map((x) => x.data);
 	}
 	return result;
@@ -194,7 +198,7 @@ export async function exportProject(
 	const [stamp] =
 		await tx`select to_char(transaction_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cutoff`;
 	const data = packet.parse({
-		format: "studio-d/1",
+		format: "studio-d/2",
 		id: randomUUID(),
 		tenant: s.tenant,
 		project: s.project,
@@ -239,6 +243,7 @@ async function loadArchive(
 		data.project !== s.project
 	)
 		throw Error("Invalid encoding or scope");
+	const legacy = data.format === "studio-d/1";
 	const graph = data.records;
 	if (seal(summarize(graph)) !== seal(data.inventory))
 		throw Error("Inventory mismatch");
@@ -282,6 +287,8 @@ async function loadArchive(
 			const fields =
 				await tx`select attname from pg_attribute where attrelid=${table}::regclass and attnum>0 and not attisdropped and attgenerated='' order by attnum`;
 			columns = fields.map((f) => String(f.attname));
+			if (legacy && structural.has(table))
+				columns = columns.filter((x) => !additions.includes(x));
 			cols.set(table, columns);
 		}
 		const names = tx(columns);
@@ -302,6 +309,20 @@ async function loadArchive(
 			);
 		for (const table of inventory) {
 			if (table === "project" || table === "approval_event") continue;
+			if (structural.has(table) && !legacy) {
+				if (table === "unit_link")
+					await tx`set constraints dependency_cycle deferred`;
+				const ordered = [...graph[table]].sort(
+					(a, b) => JSON.parse(a).version - JSON.parse(b).version,
+				);
+				const initial = ordered.filter(
+					(line) => JSON.parse(line).version === 1,
+				);
+				await insert(table, initial);
+				for (const line of ordered.slice(initial.length))
+					await insert(table, [line]);
+				continue;
+			}
 			if (table !== "revision") {
 				await insert(table, graph[table]);
 				continue;
@@ -335,7 +356,7 @@ async function loadArchive(
 		await tx`update project set planner_epoch=${String(JSON.parse(graph.project[0]).planner_epoch)}::bigint where tenant_id=${s.tenant} and id=${s.project}`;
 		await tx`set constraints all immediate`;
 		if (
-			seal(await records(tx)) !== seal(graph) ||
+			seal(await records(tx, legacy)) !== seal(graph) ||
 			seal(await verify(tx, s, root)) !== seal(data.files)
 		)
 			throw Error("Restore parity failed");

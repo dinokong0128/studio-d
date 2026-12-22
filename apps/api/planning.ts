@@ -101,7 +101,7 @@ export function planning(g: Grant, project: string) {
 				if (!u) throw new Denied();
 				if (u.epoch !== epoch) throw new PlannerConflict();
 				const time =
-					await tx`select t.id,t.label,x.edge from unit_time d cross join lateral(values(d.start_id,'Start'),(d.end_id,'End')) x(id,edge) join story_time t on t.id=x.id where d.unit_id=${unit} order by x.edge desc`;
+					await tx`select t.id,t.label,x.edge from current_unit_time d cross join lateral(values(d.start_id,'Start'),(d.end_id,'End')) x(id,edge) join story_time t on t.id=x.id where d.unit_id=${unit} order by x.edge desc`;
 				const revisions =
 					await tx`select r.id,r.artifact_id,r.kind,r.revision_no,r.body,r.manuscript_text,r.source->>'version' source_version,
  a.id event_id,a.decision,exists(select from effective_revision where revision_id=r.id and decision='approve') effective,

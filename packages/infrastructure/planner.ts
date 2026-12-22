@@ -61,7 +61,7 @@ and continuity_id=${c} and id=${id} and archived_at is null returning id`;
 		async reactivate(id: string) {
 			await lockProject();
 			const [missing] =
-				await tx`select 1 from unit_link l join story_unit target
+				await tx`select 1 from current_unit_link l join story_unit target
  on target.tenant_id=l.tenant_id and target.project_id=l.project_id and target.id=l.target_id
  where l.unit_id=${id} and l.continuity_id=${c} and l.kind='requires' and target.archived_at is not null
  and not exists(select 1 from current_status s where s.unit_id=l.target_id and s.axis='work' and s.state='completed') limit 1`;
@@ -75,7 +75,7 @@ and continuity_id=${c} and id=${id} and archived_at is null returning id`;
 		async archive(id: string) {
 			await lockProject();
 			const [required] =
-				await tx`select 1 from unit_link l join story_unit dependent
+				await tx`select 1 from current_unit_link l join story_unit dependent
  on dependent.tenant_id=l.tenant_id and dependent.project_id=l.project_id and dependent.id=l.unit_id
  where dependent.archived_at is null and l.target_id=${id} and l.continuity_id=${c}
  and l.kind='requires' and not exists(select from current_status s where s.unit_id=l.target_id and s.axis='work' and s.state='completed') limit 1`;
@@ -112,6 +112,52 @@ and continuity_id=${c} and id=${id} and archived_at is null returning id`;
 					throw new PlannerConflict("Reactivate archived units before linking");
 			}
 			await tx`insert into unit_link values(${tenant},${project},${c},${unit},${target},${kind})`;
+		},
+
+		async correct(
+			unit: string,
+			expectedEpoch: string,
+			reason: string,
+			change:
+				| { kind: "time"; start: string | null; end: string | null }
+				| { kind: "membership"; line: string; active: boolean }
+				| { kind: "requires"; target: string; active: boolean },
+		) {
+			const [stamp] =
+				await tx`select planner_epoch::text epoch from project where id=${project} for update`;
+			if (stamp?.epoch !== expectedEpoch)
+				throw new PlannerConflict("Stale structure");
+			const why = labels.max(1000).parse(reason);
+			const [live] =
+				await tx`select 1 from story_unit where id=${unit} and continuity_id=${c} and archived_at is null`;
+			if (!live) throw new PlannerConflict("Inactive unit");
+			if (change.kind === "time") {
+				const [old] =
+					await tx`select version,start_id,end_id from current_unit_time where unit_id=${unit}`;
+				if (!old) throw new PlannerConflict("Date the unit first");
+				if (old.start_id === change.start && old.end_id === change.end)
+					throw new PlannerConflict("Unchanged interval");
+				await tx`insert into unit_time values(${tenant},${project},${c},${unit},${change.start},${change.end},${old.version + 1},true,${actor},${why})`;
+			} else if (change.kind === "requires") {
+				const [old] =
+					await tx`select version,active from unit_link where unit_id=${unit} and target_id=${change.target} and kind='requires' order by version desc limit 1`;
+				if (!old || old.active === change.active)
+					throw new PlannerConflict("No dependency change");
+				if (
+					change.active &&
+					(
+						await tx`select 1 from story_unit where id=${change.target} and archived_at is not null`
+					).length
+				)
+					throw new PlannerConflict("Inactive prerequisite");
+				await tx`insert into unit_link values(${tenant},${project},${c},${unit},${change.target},'requires',${old.version + 1},${change.active},${actor},${why})`;
+			} else {
+				const [old] =
+					await tx`select version,active from storyline_member where unit_id=${unit} and storyline_id=${change.line} order by version desc limit 1`;
+				if (!old || old.active === change.active)
+					throw new PlannerConflict("No membership change");
+				await tx`insert into storyline_member values(${tenant},${project},${c},${change.line},${unit},${old.version + 1},${change.active},${actor},${why})`;
+			}
 		},
 		async observe(unit: string, o: Observation) {
 			await lockProject();
@@ -205,7 +251,7 @@ with recursive subtree(id) as (
  select unit_id,rank from order_entry where tenant_id=${tenant} and project_id=${project} and list_id=${list}
 ), blockers as materialized (
  select l.unit_id,jsonb_agg(jsonb_build_object('id',t.id,'title',coalesce(a.title,h.title),'archived',t.archived_at is not null) order by t.id) blocked_by
- from unit_link l join story_unit t on t.id=l.target_id and t.continuity_id=l.continuity_id
+ from current_unit_link l join story_unit t on t.id=l.target_id and t.continuity_id=l.continuity_id
  left join decisions a on a.artifact_id=t.plan_id and a.decision='approve'
  left join heads h on h.artifact_id=t.plan_id
  where l.tenant_id=${tenant} and l.project_id=${project} and l.continuity_id=${c} and l.kind='requires'
@@ -232,7 +278,7 @@ with recursive subtree(id) as (
  max(state) filter(where axis='work') work from current_status where tenant_id=u.tenant_id and project_id=u.project_id and unit_id=u.id) s on true
  where u.tenant_id=${tenant} and u.project_id=${project} and u.continuity_id=${c} and u.archived_at is null
  and (${filters.within ?? null}::uuid is null or u.id in (select id from subtree))
- and (${filters.storyline ?? null}::uuid is null or exists(select from storyline_member sm where sm.tenant_id=u.tenant_id and sm.project_id=u.project_id and sm.unit_id=u.id and sm.storyline_id=${filters.storyline ?? null}))
+ and (${filters.storyline ?? null}::uuid is null or exists(select from current_storyline_member sm where sm.tenant_id=u.tenant_id and sm.project_id=u.project_id and sm.unit_id=u.id and sm.storyline_id=${filters.storyline ?? null}))
  and (${filters.search ?? ""}::text='' or strpos(lower(case when r.decision='approve' then r.title else d.title end),lower(${filters.search ?? ""}))>0)
 ), classified as (
  select *,case when plan is null then plan_state when rank is null then 'unplaced'

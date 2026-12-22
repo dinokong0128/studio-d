@@ -73,3 +73,7 @@ Migration 0010 requires a migration principal with CREATEROLE and creates a NOLO
 The normal API leaves planner access disabled unless a trusted local launcher supplies STUDIO_LOCAL_SESSION as JSON with a fresh UUIDv4 token, tenant, project, actor and continuity UUIDs, board name and optional writable flag (default false). Use only synthetic projects and a loopback database. Never save the token in a descriptor, source file or log. Restart without that session to revoke access. This is a local development capability. Production authentication and database login provisioning remain separate work.
 
 Reordering preserves archived slots. Archive inactive branches from dependents toward their prerequisites. Reopen unfinished prerequisites first. Archiving never implies completion.
+
+### Creative structure corrections
+
+Migration 0011 keeps original unit intervals, dependencies and storyline memberships as version one. Corrections append a scoped version with the owner and reason. Current views determine planner filters, active dependency cycles and illustration timing. Use a new time anchor to refine an approximate date. Existing historical anchors stay intact. Exports use studio-d/2. The isolated loader also accepts studio-d/1 rows and checks parity against their original shape. Restored copies stay paused.
