@@ -175,7 +175,7 @@ values(${tenant},${project},${c},gen_random_uuid(),${unit},${actor},${o.axis},${
 values(${tenant},${project},${c},${id},${board},${axis})`;
 		},
 		// Replace one board axis atomically. Omitted units are explicitly unplaced.
-		// Small MVP boards always renumber, keeping integer gaps without midpoint drift.
+		// Use a free integer between neighbors for a single move. Renumber on gap exhaustion or a multi-unit replacement.
 		async reorder(
 			list: string,
 			expected: Token,
@@ -198,11 +198,45 @@ values(${tenant},${project},${c},${id},${board},${axis})`;
  and id=${list} and continuity_id=${c} and version=${expected.version} returning version`;
 			if (!row) throw new PlannerConflict("Stale list");
 			const previous =
-				await tx`select unit_id from order_entry where tenant_id=${tenant} and project_id=${project}
+				await tx`select unit_id,rank from order_entry where tenant_id=${tenant} and project_id=${project}
  and list_id=${list} and rank is not null order by rank`;
 			await tx`insert into order_change(tenant_id,project_id,continuity_id,list_id,version,actor_id,previous,placement,command_id,command_body)
 values(${tenant},${project},${c},${list},${row.version},${actor},
 ${JSON.stringify(previous.map((r) => r.unit_id))}::text::jsonb,${JSON.stringify(ids)}::text::jsonb,${receipt?.id ?? null},${receipt?.body ?? null}::text::jsonb)`;
+			const old = previous.map((r) => String(r.unit_id));
+			const first = ids.findIndex((x, i) => x !== old[i]);
+			if (ids.length === old.length && first >= 0) {
+				for (const candidate of [ids[first], old[first]]) {
+					const index = ids.indexOf(candidate);
+					const retained = previous.filter((r) => r.unit_id !== candidate);
+					if (
+						index < 0 ||
+						retained.length !== ids.length - 1 ||
+						!ids
+							.filter((x) => x !== candidate)
+							.every((x, i) => retained[i].unit_id === x)
+					)
+						continue;
+					const lo = index ? BigInt(retained[index - 1].rank) : 0n;
+					const hi =
+						index < retained.length ? BigInt(retained[index].rank) : lo + 2048n;
+					const rank = (lo + hi) / 2n;
+					if (rank > lo && rank < hi && rank > 0n && rank < 10n ** 18n) {
+						await tx`update order_entry set rank=${String(rank)}::bigint where tenant_id=${tenant} and project_id=${project} and list_id=${list} and unit_id=${candidate}`;
+						return;
+					}
+				}
+			}
+			if (ids.length === old.length + 1 && first === old.length) {
+				const rank =
+					(old.length ? BigInt(previous[old.length - 1].rank) : 0n) + 1024n;
+				if (rank > 0n && rank < 10n ** 18n) {
+					await tx`insert into order_entry(tenant_id,project_id,continuity_id,list_id,unit_id,rank)
+                values(${tenant},${project},${c},${list},${ids[first]},${String(rank)}::bigint)
+                on conflict(tenant_id,project_id,list_id,unit_id) do update set rank=excluded.rank`;
+					return;
+				}
+			}
 			await tx`update order_entry set rank=null where tenant_id=${tenant} and project_id=${project} and list_id=${list}
  and rank is not null and unit_id not in (select value::uuid from jsonb_array_elements_text(${JSON.stringify(ids)}::text::jsonb))`;
 			await tx`insert into order_entry(tenant_id,project_id,continuity_id,list_id,unit_id,rank)
@@ -213,7 +247,7 @@ on conflict(tenant_id,project_id,list_id,unit_id) do update set rank=excluded.ra
 		async next(
 			list: string,
 			axis: Axis,
-			limit: number,
+			limit: number | "all",
 			filters: {
 				storyline?: string;
 				within?: string;
@@ -222,7 +256,7 @@ on conflict(tenant_id,project_id,list_id,unit_id) do update set rank=excluded.ra
 			} = {},
 			cursor?: Cursor,
 		) {
-			z.int().min(1).max(100).parse(limit);
+			if (limit !== "all") z.int().min(1).max(100).parse(limit);
 			const query = JSON.stringify([
 				tenant,
 				project,
@@ -250,13 +284,17 @@ with recursive subtree(id) as (
  where tenant_id=${tenant} and project_id=${project} and kind='story_plan' order by artifact_id,revision_no desc
 ), placements as materialized (
  select unit_id,rank from order_entry where tenant_id=${tenant} and project_id=${project} and list_id=${list}
+), statuses as materialized (
+ select unit_id, max(state) filter(where axis='art') art,max(state) filter(where axis='publication') publication,
+ max(state) filter(where axis='work') work from current_status where tenant_id=${tenant} and project_id=${project}
+ and continuity_id=${c} group by unit_id
 ), blockers as materialized (
  select l.unit_id,jsonb_agg(jsonb_build_object('id',t.id,'title',coalesce(a.title,h.title),'archived',t.archived_at is not null) order by t.id) blocked_by
  from current_unit_link l join story_unit t on t.id=l.target_id and t.continuity_id=l.continuity_id
  left join decisions a on a.artifact_id=t.plan_id and a.decision='approve'
  left join heads h on h.artifact_id=t.plan_id
  where l.tenant_id=${tenant} and l.project_id=${project} and l.continuity_id=${c} and l.kind='requires'
- and not exists(select from current_status done where done.unit_id=t.id and done.axis='work' and done.state='completed')
+ and not exists(select from statuses done where done.unit_id=t.id and done.work='completed')
  group by l.unit_id
 ), units as (
  select u.id,e.rank,case when r.decision='approve' then r.title else d.title end title,
@@ -275,8 +313,7 @@ with recursive subtree(id) as (
  left join decisions r on r.tenant_id=u.tenant_id and r.project_id=u.project_id and r.artifact_id=u.plan_id
  left join heads d on d.artifact_id=u.plan_id
  left join decisions m on m.tenant_id=u.tenant_id and m.project_id=u.project_id and m.artifact_id=u.manuscript_id
- left join lateral (select max(state) filter(where axis='art') art,max(state) filter(where axis='publication') publication,
- max(state) filter(where axis='work') work from current_status where tenant_id=u.tenant_id and project_id=u.project_id and unit_id=u.id) s on true
+ left join statuses s on s.unit_id=u.id
  where u.tenant_id=${tenant} and u.project_id=${project} and u.continuity_id=${c} and u.archived_at is null
  and (${filters.within ?? null}::uuid is null or u.id in (select id from subtree))
  and (${filters.storyline ?? null}::uuid is null or exists(select from current_storyline_member sm where sm.tenant_id=u.tenant_id and sm.project_id=u.project_id and sm.unit_id=u.id and sm.storyline_id=${filters.storyline ?? null}))
@@ -289,7 +326,7 @@ with recursive subtree(id) as (
 ), page as (
  select id,rank::text rank,title,plan,plan_state,plan_event,decided_plan,plan_decision,blocked_by,latest,kind,parent_id,approval,manuscript_revision,manuscript,art,publication,work from classified
  where reason is null and (${cursor?.rank ?? null}::bigint is null or (rank,id)>(${cursor?.rank ?? null}::bigint,${cursor?.id ?? null}::uuid))
- order by classified.rank,id limit ${limit + 1}
+ order by classified.rank,id limit ${limit === "all" ? null : limit + 1}::bigint
 )
 select board.*, (select jsonb_agg(to_jsonb(g) order by g.rank::bigint,g.id) from
  (select id,rank::text,title,plan,plan_state,plan_event,decided_plan,plan_decision,blocked_by,latest,kind,parent_id,approval,manuscript_revision,manuscript,art,publication,work,reason from classified where reason is not null) g) gaps, (select jsonb_agg(page order by rank::bigint,id) from page) items,
@@ -304,14 +341,15 @@ select board.*, (select jsonb_agg(to_jsonb(g) order by g.rank::bigint,g.id) from
 			)
 				throw new PlannerConflict("Refresh board");
 			const items: Unit[] = row.items ?? [];
-			const last = items[limit - 1];
+			const take = limit === "all" ? items.length : limit;
+			const last = items[take - 1];
 			return {
 				...token,
 				gaps: row.gaps ?? [],
-				items: items.slice(0, limit),
+				items: items.slice(0, take),
 				excluded: (row.excluded ?? {}) as Record<string, string[]>,
 				cursor:
-					items.length > limit
+					items.length > take
 						? { ...token, query, id: last.id, rank: last.rank }
 						: undefined,
 			};

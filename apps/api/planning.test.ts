@@ -171,6 +171,10 @@ test("DIN-88 scoped planner", async (t) => {
 				assert.equal(after.version, "2");
 				assert.deepEqual(ids(after), [u[1], u[2], u[0], u[3], u[4]]);
 				assert.deepEqual(
+					after.items.map((x) => x.rank),
+					["2048", "3072", "3584", "4096", "5120"],
+				);
+				assert.deepEqual(
 					(await read({ axis: "chronology", limit: "all" })).items,
 					before.items,
 				);

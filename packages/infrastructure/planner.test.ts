@@ -151,6 +151,52 @@ test("DIN-87 synthetic boards and graph transactions", async (t) => {
 		},
 	);
 	await t.test(
+		"all remaining uses the cursor boundary and retains exclusions",
+		async () => {
+			const page = await next("publication");
+			assert.ok(page.cursor);
+			const rest = await act((p) =>
+				p.next(lists.publication, "publication", "all", {}, page.cursor),
+			);
+			assert.deepEqual(
+				ids(rest),
+				orders.publication.slice(page.items.length, -1).map(id),
+			);
+			assert.equal(rest.cursor, undefined);
+			assert.deepEqual(rest.excluded, page.excluded);
+			assert.deepEqual(rest.gaps, page.gaps);
+			await assert.rejects(
+				act((p) => p.next(lists.publication, "publication", 101)),
+				/100/,
+			);
+		},
+	);
+	await t.test(
+		"single moves preserve numeric order across gap exhaustion",
+		async () => {
+			await act(async (p) => {
+				const order = orders.publication.map(id);
+				for (let i = 0; i < 13; i++) {
+					const token = await p.next(lists.publication, "publication", 5);
+					const moved = order.pop();
+					assert.ok(moved);
+					order.unshift(moved);
+					await p.reorder(lists.publication, token, order);
+					const all = await p.next(lists.publication, "publication", "all");
+					assert.deepEqual(
+						ids(all),
+						order.filter((x) => x !== id(12)),
+					);
+				}
+				await p.reorder(
+					lists.publication,
+					await p.next(lists.publication, "publication", 1),
+					orders.publication.map(id),
+				);
+			});
+		},
+	);
+	await t.test(
 		"stale reorder and cursor, axis independence and unplaced gaps",
 		async () => {
 			const old = await next("work");

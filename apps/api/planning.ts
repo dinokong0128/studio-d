@@ -77,18 +77,7 @@ export function planning(g: Grant, project: string) {
 			return run(false, async (tx) => {
 				const l = await list(tx, q.axis);
 				const p = await planner(tx, scope, c);
-				const page = await p.next(
-					l.id,
-					q.axis,
-					q.limit === "all" ? 100 : q.limit,
-					q.filters,
-					q.cursor,
-				);
-				while (q.limit === "all" && page.cursor) {
-					const more = await p.next(l.id, q.axis, 100, q.filters, page.cursor);
-					page.items.push(...more.items);
-					page.cursor = more.cursor;
-				}
+				const page = await p.next(l.id, q.axis, q.limit, q.filters, q.cursor);
 				const lines =
 					await tx`select id,name,role from storyline where continuity_id=${c} order by name,id`;
 				const parents = await tx`with parents as materialized (
