@@ -45,7 +45,7 @@ export async function authorize(
 	const [grant] = await tx`select 1 from project p
     join tenant_membership m on m.tenant_id = p.tenant_id
     join principal a on a.id = m.principal_id
-    where p.tenant_id = ${tenant} and p.id = ${project} and p.archived_at is null
+    where row_security_active('project') and row_security_active('revision') and p.tenant_id = ${tenant} and p.id = ${project} and p.archived_at is null
       and a.id = ${actor} and a.kind = 'human' and m.role = 'owner'`;
 	if (!grant) throw new Error("Project unavailable");
 	return { tenant, project, actor };
