@@ -88,7 +88,12 @@ values(${tenant},${project},${c},${id},${board},${axis})`;
 		},
 		// Replace one board axis atomically. Omitted units are explicitly unplaced.
 		// Small MVP boards always renumber, keeping integer gaps without midpoint drift.
-		async reorder(list: string, expected: Token, placement: string[]) {
+		async reorder(
+			list: string,
+			expected: Token,
+			placement: string[],
+			receipt?: { id: string; body: string },
+		) {
 			const ids = z
 				.array(z.uuid())
 				.parse(placement)
@@ -106,9 +111,9 @@ values(${tenant},${project},${c},${id},${board},${axis})`;
 			const previous =
 				await tx`select unit_id from order_entry where tenant_id=${tenant} and project_id=${project}
  and list_id=${list} and rank is not null order by rank`;
-			await tx`insert into order_change(tenant_id,project_id,continuity_id,list_id,version,actor_id,previous,placement)
+			await tx`insert into order_change(tenant_id,project_id,continuity_id,list_id,version,actor_id,previous,placement,command_id,command_body)
 values(${tenant},${project},${c},${list},${row.version},${actor},
-${JSON.stringify(previous.map((r) => r.unit_id))}::text::jsonb,${JSON.stringify(ids)}::text::jsonb)`;
+${JSON.stringify(previous.map((r) => r.unit_id))}::text::jsonb,${JSON.stringify(ids)}::text::jsonb,${receipt?.id ?? null},${receipt?.body ?? null}::text::jsonb)`;
 			await tx`update order_entry set rank=null where tenant_id=${tenant} and project_id=${project} and list_id=${list}`;
 			await tx`insert into order_entry(tenant_id,project_id,continuity_id,list_id,unit_id,rank)
 select ${tenant},${project},${c},${list},id::uuid,n*1024 from jsonb_array_elements_text(${JSON.stringify(ids)}::text::jsonb) with ordinality e(id,n)
@@ -121,6 +126,7 @@ on conflict(tenant_id,project_id,list_id,unit_id) do update set rank=excluded.ra
 			limit: number,
 			filters: {
 				storyline?: string;
+				within?: string;
 				search?: string;
 				unpublished?: boolean;
 			} = {},
@@ -134,16 +140,21 @@ on conflict(tenant_id,project_id,list_id,unit_id) do update set rank=excluded.ra
 				list,
 				axis,
 				filters.storyline,
+				filters.within,
 				filters.search,
 				filters.unpublished,
 			]);
 			const [row] = await tx`
-with board as (
+with recursive subtree(id) as (
+ select id from story_unit where id=${filters.within ?? null}::uuid and continuity_id=${c} and archived_at is null
+ union all select child.id from story_unit child join subtree on child.parent_id=subtree.id where child.archived_at is null
+), board as (
  select l.id,l.version::text version,p.planner_epoch::text epoch from order_list l join project p
  on p.tenant_id=l.tenant_id and p.id=l.project_id where l.tenant_id=${tenant} and l.project_id=${project}
  and l.id=${list} and l.continuity_id=${c} and l.axis=${axis}
 ), units as (
- select u.id,e.rank,r.body->>'title' title,r.revision_id plan,
+ select u.id,e.rank,coalesce(r.body,d.body)->>'title' title,r.revision_id plan,d.id latest,u.kind,u.parent_id,m.revision_id manuscript_revision,
+ r.event_id approval,
  case when m.decision='approve' then 'approved' when m.decision='revoke' then 'stale'
  when exists(select from revision d where d.tenant_id=u.tenant_id and d.project_id=u.project_id and d.artifact_id=u.manuscript_id) then 'draft' else 'absent' end manuscript,
  coalesce(s.art,'unknown') art,coalesce(s.publication,'unknown') publication,coalesce(s.work,'open') work,
@@ -152,25 +163,28 @@ with board as (
  from story_unit u cross join board
  left join order_entry e on e.tenant_id=u.tenant_id and e.project_id=u.project_id and e.unit_id=u.id and e.list_id=board.id
  left join effective_revision r on r.tenant_id=u.tenant_id and r.project_id=u.project_id and r.artifact_id=u.plan_id and r.decision='approve'
+ left join lateral (select id,body from revision where tenant_id=u.tenant_id and project_id=u.project_id and artifact_id=u.plan_id order by revision_no desc limit 1) d on true
  left join effective_revision m on m.tenant_id=u.tenant_id and m.project_id=u.project_id and m.artifact_id=u.manuscript_id
  left join lateral (select max(state) filter(where axis='art') art,max(state) filter(where axis='publication') publication,
  max(state) filter(where axis='work') work from current_status where tenant_id=u.tenant_id and project_id=u.project_id and unit_id=u.id) s on true
  where u.tenant_id=${tenant} and u.project_id=${project} and u.continuity_id=${c} and u.archived_at is null
+ and (${filters.within ?? null}::uuid is null or u.id in (select id from subtree))
  and (${filters.storyline ?? null}::uuid is null or exists(select from storyline_member sm where sm.tenant_id=u.tenant_id and sm.project_id=u.project_id and sm.unit_id=u.id and sm.storyline_id=${filters.storyline ?? null}))
- and (${filters.search ?? ""}::text='' or strpos(lower(r.body->>'title'),lower(${filters.search ?? ""}))>0)
+ and (${filters.search ?? ""}::text='' or strpos(lower(coalesce(r.body,d.body)->>'title'),lower(${filters.search ?? ""}))>0)
 ), classified as (
  select *,case when plan is null then 'tentative' when rank is null then 'unplaced'
  when ${axis}::text='work' and work='completed' then 'completed'
  when ${axis}::text='work' and (blocked or work='blocked') then 'blocked'
  when ${filters.unpublished ?? false} and publication<>'unpublished' then 'publication' end reason from units
 ), page as (
- select id,rank::text rank,title,plan,manuscript,art,publication,work from classified
+ select id,rank::text rank,title,plan,latest,kind,parent_id,approval,manuscript_revision,manuscript,art,publication,work from classified
  where reason is null and (${cursor?.rank ?? null}::bigint is null or (rank,id)>(${cursor?.rank ?? null}::bigint,${cursor?.id ?? null}::uuid))
  order by classified.rank,id limit ${limit + 1}
 )
-select board.*, (select jsonb_agg(page order by rank::bigint,id) from page) items,
+select board.*, (select jsonb_agg(to_jsonb(g) order by g.rank::bigint,g.id) from
+ (select id,rank::text,title,plan,latest,kind,parent_id,approval,manuscript_revision,manuscript,art,publication,work,reason from classified where reason is not null) g) gaps, (select jsonb_agg(page order by rank::bigint,id) from page) items,
  (select jsonb_object_agg(reason,ids) from (select reason,jsonb_agg(id order by id) ids from classified where reason is not null group by reason) x) excluded from board`;
-			if (!row) throw new Error("Unknown board axis");
+			if (!row) throw new PlannerConflict("Unknown board axis");
 			const token = { version: String(row.version), epoch: String(row.epoch) };
 			if (
 				cursor &&
@@ -183,6 +197,7 @@ select board.*, (select jsonb_agg(page order by rank::bigint,id) from page) item
 			const last = items[limit - 1];
 			return {
 				...token,
+				gaps: row.gaps ?? [],
 				items: items.slice(0, limit),
 				excluded: (row.excluded ?? {}) as Record<string, string[]>,
 				cursor:

@@ -5,7 +5,10 @@ import type { TransactionSql } from "postgres";
 import { client } from "./index.ts";
 import { authorize, type Scope } from "./manuscript.ts";
 
-export async function fixture(t: TestContext, destination?: Scope) {
+export async function fixture(
+	t: Pick<TestContext, "after">,
+	destination?: Scope,
+) {
 	const name = `domain_${randomUUID().replaceAll("-", "")}`;
 	const a = destination ?? {
 		tenant: randomUUID(),

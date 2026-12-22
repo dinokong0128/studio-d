@@ -70,8 +70,13 @@ async function records(tx: TransactionSql) {
 	await tx`set local time zone 'UTC'`;
 	const result = {} as Record<Table, string[]>;
 	for (const table of inventory) {
+		// Keep pre-F1c studio-d/1 history byte-identical when there is no receipt.
+		const record =
+			table === "order_change"
+				? tx`case when r.command_id is null then to_jsonb(r)-'command_id'-'command_body' else to_jsonb(r) end`
+				: tx`to_jsonb(r)`;
 		const rows =
-			await tx`select to_jsonb(r)::text as data from ${tx(table)} r order by to_jsonb(r)::text collate "C"`;
+			await tx`select ${record}::text as data from ${tx(table)} r order by (${record})::text collate "C"`;
 		result[table] = rows.map((x) => x.data);
 	}
 	return result;

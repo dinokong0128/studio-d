@@ -18,12 +18,20 @@ import { importFile } from "./imports.ts";
 test("DIN-80 offline archive", async (t) => {
 	const source = await tideglass(t);
 	const { run, root, s, shot, revision, file, reference, plot } = source;
-	const id = uuid();
+	const id = uuid(),
+		command = uuid();
 	await run(s, async (tx) => {
 		const repo = await manuscripts(tx, s);
 		const queued = await (await contexts(tx, s, root)).queue(id, shot);
 		assert.ok(queued.manifest);
 		const p = await planner(tx, s, shot.continuity);
+		const [list] = await tx`select id from order_list where axis='publication'`;
+		await p.reorder(
+			list.id,
+			await p.next(list.id, "publication", 1),
+			[plot, shot.unit],
+			{ id: command, body: JSON.stringify({ source: "stdio" }) },
+		);
 		await p.storyline(uuid(), "Light", "main", [plot, shot.unit]);
 		await p.link(plot, shot.unit, "requires");
 		await p.observe(plot, { axis: "work", state: "open", evidence: "human" });
@@ -164,6 +172,12 @@ test("DIN-80 offline archive", async (t) => {
 			await dest.run(s, async (tx) => {
 				const [receipt] = await tx`select * from restore_receipt`;
 				assert.equal(receipt.paused, true);
+				assert.equal(
+					(
+						await tx`select command_body from order_change where command_id=${command}`
+					)[0].command_body.source,
+					"stdio",
+				);
 				assert.equal(receipt.digest, digest);
 				assert.equal(
 					(await tx`select count(*)::int n from shot_attempt`)[0].n,

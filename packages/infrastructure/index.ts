@@ -17,3 +17,6 @@ export async function probe() {
 	const rows = await db.execute(sql`select id from foundation where id=1`);
 	if (rows.length !== 1) throw new Error("Missing foundation marker");
 }
+export { planner, PlannerConflict } from "./planner.ts";
+export { authorize, type Scope } from "./manuscript.ts";
+export type { TransactionSql } from "postgres";
