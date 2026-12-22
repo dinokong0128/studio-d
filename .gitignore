@@ -7,3 +7,12 @@ dist/
 .DS_Store
 *.log
 next-env.d.ts
+
+# Local-only Studio-D workspaces and audit output
+/.studio-d-local/
+/.studio-d-audit/
+/local-workspaces/
+/local-backups/
+*.pgdump
+*.sql.gz
+*.session.json

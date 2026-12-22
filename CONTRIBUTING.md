@@ -1,5 +1,10 @@
-# Access and changes
+# Development and contributions
 
-Keep the repository private. Grant access only with owner authorization. Exclude local notes, credentials, logs and creative assets. Link changes to Linear. Check current source revisions and decision history before editing. Use a focused branch and run the README checks against disposable data.
+Studio-D is an owner-directed engineering project. Public source availability does not grant permission to modify the repository or an open-source license.
 
-Maintain specifications, decision records and the roadmap in [Notion](https://app.notion.com/p/42e9085cab888163afb6e17271109273). Record owner approval before changing architecture. Link implementation evidence to Linear and refresh the Basic Memory handoff.
+- Work on a focused branch based on the applicable accepted baseline; do not bypass owner review or merge approval.
+- Run the README checks against disposable synthetic data; include test evidence in review.
+- Preserve approved architecture, project isolation, immutable history and human creative authority.
+- Do not include real creative manuscripts, reference assets, logs, backups, local notes, private document links, session grants or credentials.
+- Keep internal design records, decisions and execution tracking in their designated private systems. Record the owner-approved decision and update the engineering handoff when appropriate.
+- Report security concerns privately as described in [SECURITY.md](SECURITY.md).
