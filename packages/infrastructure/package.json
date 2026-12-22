@@ -5,8 +5,11 @@
 	"exports": "./index.ts",
 	"dependencies": {
 		"@studio/config": "workspace:*",
-		"drizzle-orm": "^0.45.0",
+		"drizzle-orm": "0.45.4",
 		"postgres": "^3.4.7",
 		"zod": "^4"
+	},
+	"devDependencies": {
+		"pg-boss": "12.43.0"
 	}
 }
