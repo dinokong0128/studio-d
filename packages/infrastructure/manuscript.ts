@@ -18,7 +18,31 @@ export type Source = z.input<typeof sourceSchema>;
 export type Parent = { id: string; number: number } | null;
 export type Gate = "manuscript" | "story_plan" | "entity_profile" | "claim";
 const label = z.string().trim().min(1);
+const bound = z.discriminatedUnion("kind", [
+	z.strictObject({ kind: z.literal("anchor"), anchor: z.uuid() }),
+	z.strictObject({ kind: z.literal("unbounded") }),
+	z.strictObject({ kind: z.literal("unknown") }),
+]);
 export const bodies = {
+	claim: z.strictObject({
+		continuity: z.uuid(),
+		subject: z.uuid(),
+		predicate: label,
+		object: z.uuid().nullable(),
+		unit: z.uuid().nullable(),
+		value: z.union([
+			label,
+			z.boolean(),
+			z.number(),
+			z.record(label, z.json()),
+			z.null(),
+		]),
+		authority: z.enum(["owner", "manuscript", "canon", "exception"]),
+		evidence: z.uuid().nullable(),
+		status: z.enum(["asserted", "unknown", "disputed"]),
+		start: bound,
+		end: bound,
+	}),
 	story_plan: z.strictObject({
 		title: label,
 		synopsis: z.string(),

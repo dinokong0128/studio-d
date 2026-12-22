@@ -29,6 +29,13 @@
 			"when": 1798070400000,
 			"tag": "0003_planning",
 			"breakpoints": true
+		},
+		{
+			"idx": 4,
+			"version": "7",
+			"when": 1798156800000,
+			"tag": "0004_knowledge",
+			"breakpoints": true
 		}
 	]
 }

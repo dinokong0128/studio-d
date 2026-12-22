@@ -44,7 +44,7 @@ export async function fixture(t: TestContext) {
 		await tx`revoke select on tenant from ${tx(name)}`;
 		await tx`grant update(planner_epoch) on project to ${tx(name)}`;
 		await tx`grant insert on artifact,revision,approval_event to ${tx(name)}`;
-		await tx`grant insert on universe,continuity,unit_kind,story_unit,storyline,storyline_member,unit_link,order_list,order_entry,order_change,unit_observation to ${tx(name)}`;
+		await tx`grant insert on creative_entity,story_time,unit_time,knowledge_claim,canon_choice,universe,continuity,unit_kind,story_unit,storyline,storyline_member,unit_link,order_list,order_entry,order_change,unit_observation to ${tx(name)}`;
 		await tx`grant update(parent_id,archived_at) on story_unit to ${tx(name)}`;
 		await tx`grant update(version) on order_list to ${tx(name)}`;
 		await tx`grant update(rank) on order_entry to ${tx(name)}`;
