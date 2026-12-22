@@ -342,7 +342,7 @@ async function loadArchive(
 		// Isolated restore only. OVERRIDING SYSTEM VALUE does not advance identities.
 		// Never rewind a sequence (including on rollback or a repeated restore).
 		for (const table of ["unit_observation", "canon_choice"] as const) {
-			const seq = tx(table + "_seq_seq");
+			const seq = tx(`${table}_seq_seq`);
 			await tx`select setval(pg_get_serial_sequence(${table},'seq'), high, true)
  from (select max(seq) high from ${tx(table)}) imported cross join ${seq}
  where high >= last_value`;

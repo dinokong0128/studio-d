@@ -1,4 +1,4 @@
-// Disposable synthetic sessions only. No changes to the normal health server or host settings.
+// Synthetic sessions only. No changes to the normal health server or host settings.
 import { execFile, spawn } from "node:child_process";
 import { randomUUID as uuid } from "node:crypto";
 import { statSync } from "node:fs";
@@ -7,10 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { config } from "@studio/config";
-import { probe } from "@studio/infrastructure";
+import { client, probe } from "@studio/infrastructure";
 import type { Move } from "@studio/contracts";
-import { fixture } from "../../packages/infrastructure/creative-fixture.ts";
-import { seed } from "../../packages/infrastructure/planner-seed.ts";
+import { openWorkspace } from "../../packages/infrastructure/planner-workspace.ts";
 import type { Grant } from "./planning.ts";
 import { server } from "./server.ts";
 
@@ -37,20 +36,18 @@ async function confirm(m: Move) {
 if (config.PGHOST !== "127.0.0.1") throw Error("Loopback database required");
 process.umask(0o077);
 const dir = await mkdtemp(join(tmpdir(), "studio-planner-"));
-const cleanup: Array<() => Promise<void>> = [];
+let closeWorkspace: (() => Promise<void>) | undefined;
 const grants = new Map<string, Grant>();
 const projects = [];
 const app = await server(probe, grants);
 try {
-	const f = await fixture({
-		after(fn) {
-			cleanup.push(async () => {
-				await (fn as () => Promise<void>)();
-			});
-		},
-	});
-	for (const [i, s] of f.scopes.slice(0, 2).entries()) {
-		const data = await f.run(s, (tx) => seed(tx, s, dir, i));
+	const args = process.argv.slice(2);
+	if (args.length && (args.length !== 2 || args[0] !== "--workspace"))
+		throw Error("Expected --workspace /absolute/new-or-existing-directory");
+	const f = await openWorkspace(dir, args[1]);
+	closeWorkspace = f.close;
+	for (const [i, data] of f.projects.entries()) {
+		const s = data.scope;
 		const token = uuid(),
 			external = uuid();
 		const file = join(dir, `stdio-${i}.json`);
@@ -133,6 +130,10 @@ try {
 } finally {
 	grants.clear();
 	await app.close();
-	for (const clean of cleanup) await clean();
-	await rm(dir, { recursive: true, force: true });
+	try {
+		await closeWorkspace?.();
+	} finally {
+		await client.end();
+		await rm(dir, { recursive: true, force: true });
+	}
 }

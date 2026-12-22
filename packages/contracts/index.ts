@@ -42,6 +42,13 @@ const row = z.object({
 	kind: z.string(),
 	parent_id: id.nullable(),
 	plan: id.nullable(),
+	plan_state: z.enum(["approved", "tentative", "revoked", "missing"]),
+	plan_event: id.nullable(),
+	decided_plan: id.nullable(),
+	plan_decision: z.enum(["approve", "revoke"]).nullable(),
+	blocked_by: z.array(
+		z.object({ id, title: z.string().nullable(), archived: z.boolean() }),
+	),
 	latest: id.nullable(),
 	approval: id.nullable(),
 	manuscript_revision: id.nullable(),

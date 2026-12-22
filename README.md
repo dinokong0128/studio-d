@@ -51,3 +51,17 @@ Open http://127.0.0.1:3156 with the numeric host. Each preview creates two fresh
 The optional stdio client starts with Node 24, the absolute path to apps/api/planner-stdio.ts and one absolute session file path printed by the preview. Use the corresponding project UUID with next_units. Treat the file as a private bearer grant. Never paste its contents into a conversation. move_unit requires an exact snapshot, a fresh command UUID and native Mac confirmation. Retry an uncertain move with the same arguments. Other platforms deny external writes. Remove the corresponding session file to revoke a client. Ctrl+C ends the session and removes its temporary schema, role and files. No host registration is required for the synthetic tests.
 
 The normal readiness processes remain independent. Run pnpm check with PostgreSQL available for the paired web adapter, HTTP and subprocess tests.
+
+### Reopening synthetic work
+
+For persistence, choose a new, absolute workspace path outside the repository. Its parent must exist. Run the same command again with the same path and the same local PostgreSQL database after stopping the preview.
+
+```sh
+API_PORT=4156 WEB_PORT=3163 node apps/api/planner-demo.ts --workspace "$HOME/Studio-D-synthetic"
+```
+
+The first launch creates a private directory with a workspace descriptor and source blobs, plus a dedicated PostgreSQL schema and non-login role. Subsequent launches validate the migration fingerprint, scope, boards and stored bytes before serving the existing projects. Both the directory and database are required. A missing descriptor, wrong database, incompatible migration history or damaged blob prevents reopening. Keep the original build available. This development workspace has no automatic upgrade or reset. Use a separate new path for fresh projects.
+
+Session files and bearer grants rotate on each launch. Reconnect stdio with the newly printed file. The browser starts at the first project each time. Saved ranks, revisions, spans and command history stay in PostgreSQL. Omitting --workspace keeps the original disposable preview behavior. Only use synthetic data on a trusted machine.
+
+The built-service smoke test now also launches the planner twice and verifies a saved move, exact evidence, replay and credential rotation in a temporary workspace.

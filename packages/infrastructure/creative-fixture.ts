@@ -9,6 +9,27 @@ export async function fixture(
 	t: Pick<TestContext, "after">,
 	destination?: Scope,
 ) {
+	const pool = await createSyntheticSchema(destination);
+	t.after(async () => {
+		try {
+			await pool.drop();
+		} finally {
+			if (!destination) await client.end();
+		}
+	});
+	return pool;
+}
+
+export function scopedSetup(name: string) {
+	if (!/^domain_[a-f0-9]{32}$/.test(name))
+		throw Error("Invalid synthetic schema");
+	return async (tx: TransactionSql) => {
+		await tx`set local search_path to ${tx(name)}`;
+		await tx`set local role ${tx(name)}`;
+	};
+}
+
+export async function createSyntheticSchema(destination?: Scope) {
 	const name = `domain_${randomUUID().replaceAll("-", "")}`;
 	const a = destination ?? {
 		tenant: randomUUID(),
@@ -58,18 +79,13 @@ export async function fixture(
 		await tx`grant update(rank) on order_entry to ${tx(name)}`;
 		await tx`grant update(id) on artifact to ${tx(name)}`;
 	});
-	t.after(async () => {
-		try {
-			await client`drop schema ${client(name)} cascade`;
-			await client`drop role ${client(name)}`;
-		} finally {
-			if (!destination) await client.end();
-		}
-	});
-	async function setup(tx: TransactionSql) {
-		await tx`set local search_path to ${tx(name)}`;
-		await tx`set local role ${tx(name)}`;
+	async function drop() {
+		await client.begin(async (tx) => {
+			await tx`drop schema ${tx(name)} cascade`;
+			await tx`drop role ${tx(name)}`;
+		});
 	}
+	const setup = scopedSetup(name);
 	function run<T>(scope: Scope, fn: (tx: TransactionSql) => Promise<T>) {
 		return client.begin(async (tx) => {
 			await setup(tx);
@@ -77,5 +93,5 @@ export async function fixture(
 			return fn(tx);
 		});
 	}
-	return { scopes, run, setup, name };
+	return { scopes, run, setup, name, drop };
 }

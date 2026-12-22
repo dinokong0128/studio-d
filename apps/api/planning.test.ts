@@ -8,6 +8,8 @@ import { planner } from "@studio/infrastructure";
 import { board, workspace, type Board } from "@studio/contracts";
 import { fixture } from "../../packages/infrastructure/creative-fixture.ts";
 import { seed } from "../../packages/infrastructure/planner-seed.ts";
+import { locate } from "../../packages/infrastructure/imports.ts";
+import { manuscripts } from "../../packages/infrastructure/manuscript.ts";
 import { server } from "./server.ts";
 import type { Grant } from "./planning.ts";
 
@@ -175,6 +177,91 @@ test("DIN-88 scoped planner", async (t) => {
 				assert.deepEqual((await read({ axis: "work" })).excluded.blocked, [
 					u[8],
 				]);
+			},
+		);
+		await t.test(
+			`${data.name} · evidence updates invalidate snapshots and revoked plans retain their event`,
+			async () => {
+				const old = await read();
+				const span = await f.run(s, (tx) =>
+					locate(tx, s, data.revision, 1, 0, "The"),
+				);
+				assert.equal(
+					(await post("unit", { ...unit, epoch: old.epoch })).statusCode,
+					409,
+				);
+				assert.equal(
+					(await post("read", { ...q, cursor: old.cursor })).statusCode,
+					409,
+				);
+				const current = await read();
+				assert.ok(
+					workspace
+						.parse(
+							(await post("unit", { ...unit, epoch: current.epoch })).json(),
+						)
+						.revisions.some((r) => r.spans.some((x) => x.id === span)),
+				);
+				const target = current.items.find((r) => r.id === u[3]);
+				assert.ok(target?.approval && target.plan);
+				const revoked = await f.run(s, async (tx) =>
+					(await manuscripts(tx, s)).recordDecision(
+						plans[3],
+						"revoke",
+						target.approval,
+						"withdraw",
+						"story_plan",
+					),
+				);
+				const withdrawn = (await read()).gaps.find((r) => r.id === u[3]);
+				assert.equal(withdrawn?.reason, "revoked");
+				assert.equal(withdrawn?.plan, null);
+				assert.equal(withdrawn?.plan_event, revoked);
+				assert.equal(withdrawn?.decided_plan, plans[3]);
+				assert.equal(withdrawn?.plan_decision, "revoke");
+			},
+		);
+		await t.test(
+			`${data.name} · prerequisites remain visible until deliberately resolved`,
+			async () => {
+				const work = () => read({ axis: "work", limit: "all" });
+				const blockers = async () =>
+					(await work()).gaps.find((x) => x.id === u[8])?.blocked_by;
+				assert.deepEqual(await blockers(), [
+					{ id: u[1], title: first.items[1].title, archived: false },
+				]);
+				await assert.rejects(
+					f.run(s, async (tx) =>
+						(await planner(tx, s, continuity)).archive(u[1]),
+					),
+					/prerequisite/,
+				);
+				// Simulate a legacy archived target from an older project.
+				await f.run(s, async (tx) => {
+					await tx`update story_unit set archived_at=now() where id=${u[1]}`;
+				});
+				assert.equal((await blockers())?.[0].archived, true);
+				await f.run(s, async (tx) => {
+					const p = await planner(tx, s, continuity);
+					await p.reactivate(u[1]);
+					await p.observe(u[1], {
+						axis: "work",
+						state: "completed",
+						evidence: "reviewed",
+					});
+					await p.archive(u[1]);
+				});
+				assert.ok(ids(await work()).includes(u[8]));
+				await assert.rejects(
+					f.run(s, async (tx) =>
+						(await planner(tx, s, continuity)).observe(u[1], {
+							axis: "work",
+							state: "open",
+							evidence: "retry",
+						}),
+					),
+					/Reactivate/,
+				);
 				await f.run(s, async (tx) =>
 					(await planner(tx, s, continuity)).archive(u[0]),
 				);

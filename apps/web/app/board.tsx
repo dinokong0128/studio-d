@@ -123,19 +123,33 @@ export default function Planner({
 					</button>
 					<div className="tags">
 						<span className={row.plan ? "ok" : "pending"}>
-							{row.plan
-								? "Approved"
-								: row.latest
-									? "Tentative"
-									: "Missing plan"}
+							{
+								{
+									approved: "Approved",
+									tentative: "Tentative",
+									revoked: "Revoked",
+									missing: "Missing plan",
+								}[row.plan_state]
+							}
 						</span>
 						{row.plan && row.latest !== row.plan && <span>Newer draft</span>}
-						{reason && reason !== "tentative" && <strong>{reason}</strong>}
+						{reason && reason !== row.plan_state && <strong>{reason}</strong>}
 					</div>
 				</div>
 				<div className="states">
 					<span>
-						Work <b>{row.work}</b>
+						Work{" "}
+						<b>
+							{row.blocked_by.length && row.work === "open"
+								? "blocked"
+								: row.work}
+						</b>
+						{row.blocked_by.map((dep) => (
+							<small key={dep.id} title={dep.id}>
+								Requires {dep.title ?? dep.id}
+								{dep.archived ? " (archived · reactivate first)" : ""}
+							</small>
+						))}
 					</span>
 					<span>
 						Art <b>{row.art}</b>
