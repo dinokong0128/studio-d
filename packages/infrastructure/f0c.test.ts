@@ -284,4 +284,40 @@ test("DIN-86: isolated PostgreSQL delivery probe", {
 			await boss.complete("pulse", live);
 		},
 	);
+
+	await t.test(
+		"automatic supervision redelivers an abandoned claim",
+		async (t) => {
+			const supervisor = fixture(schema, true).boss;
+			supervisor.on("error", (error) => errors.push(error));
+			t.after(async () => {
+				await supervisor.stop();
+			});
+			await boss.createQueue("abandoned");
+			const id = await boss.send("abandoned", dispatch("abandoned"), {
+				expireInSeconds: 2,
+				retryDelay: 0,
+				retryLimit: 1,
+			});
+			assert.ok(id);
+			await supervisor.start();
+			const [first] = await boss.fetch("abandoned");
+			assert.equal(first.id, id);
+			assert.equal(first.retryCount, 0);
+			const started = performance.now();
+			await waitFor(async () => {
+				const [job] = await boss.fetch("abandoned");
+				if (!job) return false;
+				const elapsed = Math.round(performance.now() - started);
+				t.diagnostic(
+					`Redelivery observed after ${elapsed} ms (2s expiry, 1s supervision, 100ms polling)`,
+				);
+				assert.equal(job.id, id);
+				assert.equal(job.retryCount, 1);
+				assert.equal((await boss.complete("abandoned", first)).affected, 0);
+				assert.equal((await boss.complete("abandoned", job)).affected, 1);
+				return true;
+			});
+		},
+	);
 });

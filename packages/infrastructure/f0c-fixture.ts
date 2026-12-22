@@ -5,7 +5,7 @@ import { PgBoss, fromDrizzle } from "pg-boss";
 import { sql } from "drizzle-orm";
 import { db } from "./index.ts";
 
-export function fixture(schema: string) {
+export function fixture(schema: string, supervise = false) {
 	assert.match(schema, /^f0c_[a-f0-9]{24}$/);
 	assert.ok(["localhost", "127.0.0.1"].includes(config.PGHOST));
 	const boss = new PgBoss({
@@ -15,7 +15,8 @@ export function fixture(schema: string) {
 		database: config.PGDATABASE,
 		user: config.PGUSER,
 		password: config.POSTGRES_PASSWORD,
-		supervise: false,
+		supervise,
+		superviseIntervalSeconds: 1,
 		schedule: false,
 		monitorIntervalSeconds: 1,
 	});
