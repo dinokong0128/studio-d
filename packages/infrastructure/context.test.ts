@@ -122,6 +122,13 @@ test("DIN-79 scoped context", async (t) => {
 				/Unavailable/,
 			);
 			assert.equal((await check()).interrupt, false);
+			await run(s, async (tx) => {
+				const ctx = await contexts(tx, s, root);
+				assert.deepEqual((await ctx.history(id)).omitted, ["note budget"]);
+				assert.deepEqual(await ctx.affected(ref.id), [id]);
+				assert.deepEqual(await ctx.affected(decisions[0].revision), [id]);
+				assert.deepEqual(await ctx.affected(revision), [id, other].sort());
+			});
 		},
 	);
 	await t.test(
@@ -297,6 +304,16 @@ test("DIN-79 scoped context", async (t) => {
 				);
 			});
 			assert.deepEqual((await check(other)).reasons, ["source span changed"]);
+			await run(s, async (tx) => {
+				const ctx = await contexts(tx, s, root);
+				const review = await ctx.reviewSource(other);
+				assert.equal(review.requiresApproval, true);
+				assert.equal(review.from, revision);
+				assert.notEqual(review.to, revision);
+				assert.equal(review.candidates[0].candidate?.quote, "pier");
+				assert.equal((await ctx.queue(uuid(), independent)).manifest, null);
+				assert.equal((await ctx.history(other)).source.revision, revision);
+			});
 		},
 	);
 });

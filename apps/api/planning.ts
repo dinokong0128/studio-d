@@ -135,7 +135,10 @@ export function planning(g: Grant, project: string) {
 							throw new PlannerConflict();
 						return result(prior.version);
 					}
-					if (current.epoch !== m.epoch || l.version !== m.version)
+					if (
+						BigInt(m.epoch) > BigInt(current.epoch) ||
+						l.version !== m.version
+					)
 						throw new PlannerConflict();
 					const rows =
 						await tx`select e.unit_id, u.archived_at is not null as hidden from order_entry e join story_unit u on u.tenant_id=e.tenant_id and u.project_id=e.project_id and u.id=e.unit_id where e.list_id=${m.list} and rank is not null order by rank`;
@@ -154,7 +157,13 @@ export function planning(g: Grant, project: string) {
 					const placement = rows.map((r) =>
 						r.hidden ? String(r.unit_id) : next[active++],
 					);
-					await p.reorder(m.list, m, placement, { id: m.command, body });
+					// Rebase only this bounded move on the locked, freshly read list.
+					await p.reorder(
+						m.list,
+						{ version: m.version, epoch: current.epoch },
+						placement,
+						{ id: m.command, body },
+					);
 					return result(String(BigInt(m.version) + 1n));
 				});
 			const prior = await attempt(false);

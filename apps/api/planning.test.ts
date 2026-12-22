@@ -326,5 +326,47 @@ test("DIN-88 scoped planner", async (t) => {
 				);
 			},
 		);
+		await t.test(
+			`${data.name} · unrelated work leaves consent valid, list visibility changes invalidate it`,
+			async () => {
+				const snapshot = await read();
+				const cmd = {
+					...m,
+					unit: u[6],
+					before: u[2],
+					version: snapshot.version,
+					epoch: snapshot.epoch,
+					command: uuid(),
+				};
+				await f.run(s, async (tx) =>
+					(await planner(tx, s, continuity)).observe(u[5], {
+						axis: "art",
+						state: "planning",
+						evidence: "parallel work",
+					}),
+				);
+				assert.equal((await post("move", cmd)).statusCode, 200);
+				const after = await read();
+				assert.equal(after.items[0].id, u[6]);
+				await f.run(s, async (tx) => {
+					const p = await planner(tx, s, continuity);
+					await p.archive(u[5]);
+					await p.reactivate(u[5]);
+				});
+				assert.equal(
+					(
+						await post("move", {
+							...cmd,
+							unit: u[2],
+							before: u[6],
+							version: after.version,
+							epoch: after.epoch,
+							command: uuid(),
+						})
+					).statusCode,
+					409,
+				);
+			},
+		);
 	}
 });

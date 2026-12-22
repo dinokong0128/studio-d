@@ -1,6 +1,7 @@
 import type { TransactionSql } from "postgres";
 import { z } from "zod";
 import { blobs, canonical, seal, sha } from "./blobs.ts";
+import { reconcile } from "./imports.ts";
 import { knowledge } from "./knowledge.ts";
 import { authorize, manuscripts, type Scope } from "./manuscript.ts";
 
@@ -64,7 +65,9 @@ type Input = {
 	size: number;
 };
 type Manifest = {
-	policy: "shot/1" | "shot/2";
+	policy: "shot/1" | "shot/2" | "shot/3";
+	omitted?: string[];
+	interval?: { version: number; start: string; end: string };
 	requirements?: { revision: string; event: string; hash: string };
 	shot: Shot;
 	source: {
@@ -97,7 +100,7 @@ export async function contexts(tx: TransactionSql, s: Scope, root: string) {
 		const reasons: string[] = [],
 			omitted: string[] = [];
 		const [scene] =
-			await tx`select u.manuscript_id, (m.precision='exact' and lo.precision='exact' and hi.precision='exact'
+			await tx`select u.manuscript_id,d.version,d.start_id,d.end_id, (m.precision='exact' and lo.precision='exact' and hi.precision='exact'
  and m.ordinal between lo.ordinal and hi.ordinal) valid_time
  from story_unit u join story_time m using(tenant_id,project_id,continuity_id)
  left join current_unit_time d on d.tenant_id=u.tenant_id and d.project_id=u.project_id and d.unit_id=u.id
@@ -207,7 +210,13 @@ export async function contexts(tx: TransactionSql, s: Scope, root: string) {
 				omitted,
 			};
 		const manifest: Manifest = {
-			policy: "shot/2",
+			policy: "shot/3",
+			omitted,
+			interval: {
+				version: scene.version,
+				start: scene.start_id,
+				end: scene.end_id,
+			},
 			shot,
 			source,
 			requirements: {
@@ -311,6 +320,8 @@ export async function contexts(tx: TransactionSql, s: Scope, root: string) {
 				seal(old.requirements) !== seal(manifest.requirements)
 			)
 				reasons.push("shot requirements changed");
+			if (!old.interval || seal(old.interval) !== seal(manifest.interval))
+				reasons.push("story interval changed");
 			if (seal(manifest.source) !== seal(old.source))
 				reasons.push("approved source version changed");
 			for (const input of old.inputs)
@@ -330,5 +341,37 @@ export async function contexts(tx: TransactionSql, s: Scope, root: string) {
 			noticeKey: interrupt ? seal({ id, reasons }) : null,
 		};
 	}
-	return { resolve, queue, history, recheck };
+	// Suggest unique exact-paragraph matches for human review. Never write spans,
+	// approve requirements, or grant generation authority from a text match.
+	async function reviewSource(id: string) {
+		const old = await history(id);
+		const [unit] =
+			await tx`select manuscript_id from story_unit where id=${old.shot.unit} and archived_at is null`;
+		const current =
+			unit?.manuscript_id &&
+			(await repo.effective(unit.manuscript_id, "manuscript"));
+		if (!current?.source) throw Error("Approved source unavailable");
+		const candidates = [];
+		for (const span of old.shot.spans) {
+			const { candidate } = await reconcile(tx, s, span, current.revision_id);
+			candidates.push({ span, candidate });
+		}
+		return {
+			attempt: id,
+			from: old.source.revision,
+			to: current.revision_id,
+			event: current.event_id,
+			requiresApproval: true as const,
+			candidates,
+		};
+	}
+	async function affected(revision: string) {
+		const pin = z.uuid().parse(revision);
+		const rows =
+			await tx`select id from shot_attempt where tenant_id=${tenant} and project_id=${project} and
+   (revision_id=${pin} or manifest @> ${JSON.stringify({ requirements: { revision: pin } })}::text::jsonb
+    or manifest @> ${JSON.stringify({ inputs: [{ evidence: [{ revision: pin }] }] })}::text::jsonb) order by id`;
+		return rows.map((x) => String(x.id));
+	}
+	return { resolve, queue, history, recheck, reviewSource, affected };
 }

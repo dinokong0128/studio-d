@@ -190,6 +190,7 @@ values(${tenant},${project},${c},${id},${board},${axis})`;
 				throw new Error("Duplicate placement");
 			const [p] =
 				await tx`select planner_epoch::text epoch from project where tenant_id=${tenant} and id=${project} for update`;
+			// Replacing a complete order still requires a fresh snapshot.
 			if (p?.epoch !== expected.epoch)
 				throw new PlannerConflict("Stale project");
 			const [row] =

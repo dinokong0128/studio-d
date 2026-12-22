@@ -77,3 +77,7 @@ Reordering preserves archived slots. Archive inactive branches from dependents t
 ### Creative structure corrections
 
 Migration 0011 keeps original unit intervals, dependencies and storyline memberships as version one. Corrections append a scoped version with the owner and reason. Current views determine planner filters, active dependency cycles and illustration timing. Use a new time anchor to refine an approximate date. Existing historical anchors stay intact. Exports use studio-d/2. The isolated loader also accepts studio-d/1 rows and checks parity against their original shape. Restored copies stay paused.
+
+### Snapshot and approval behavior
+
+A single move uses the affected list version and rereads placement under lock. Archival, reactivation or a competing move on that list invalidates consent. A full order replacement, structural correction, cursor or workspace read still requires an exact snapshot. Shot history retains its interval and optional omissions. Review can suggest matching paragraphs and find attempts by revision. A match grants no authority on a revised manuscript.
