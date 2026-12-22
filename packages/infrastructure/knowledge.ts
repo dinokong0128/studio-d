@@ -101,6 +101,12 @@ from knowledge_claim where tenant_id=${tenant} and project_id=${project} and con
 			unit: string | null,
 			at: string | null,
 		) {
+			// Find the claims first. effective_revision is only cheap for known artifacts.
+			const claims =
+				await tx`select artifact_id from knowledge_claim k where k.tenant_id=${tenant} and k.project_id=${project} and k.continuity_id=${c}
+ and k.subject_entity is not distinct from ${subject.entity ?? null}::uuid
+ and k.subject_unit is not distinct from ${subject.unit ?? null}::uuid and k.predicate=${predicate}
+ and (k.scope_unit is null or k.scope_unit=${unit})`;
 			const candidates = await tx<Evidence[]>`
 with applicable as (
  select e.revision_id revision,e.event_id event,e.body,e.source,encode(e.content_hash,'hex') hash,
@@ -111,18 +117,17 @@ with applicable as (
       when hi.precision='exact' and moment.precision='exact' then moment.ordinal<hi.ordinal end ongoing,
  (e.body->>'status'<>'asserted' or (r.evidence_id is not null and not exists(
  select from effective_revision input where input.tenant_id=k.tenant_id and input.project_id=k.project_id
- and input.revision_id=r.evidence_id and input.decision='approve'))) uncertain
+ and input.artifact_id=cited.artifact_id and input.revision_id=r.evidence_id and input.decision='approve'))) uncertain
  from knowledge_claim k join effective_revision e on e.tenant_id=k.tenant_id and e.project_id=k.project_id
  and e.artifact_id=k.artifact_id and e.decision='approve'
  join revision r on r.tenant_id=k.tenant_id and r.project_id=k.project_id and r.id=e.revision_id
+ left join revision cited on cited.tenant_id=k.tenant_id and cited.project_id=k.project_id and cited.id=r.evidence_id
  left join story_time lo on lo.tenant_id=k.tenant_id and lo.project_id=k.project_id and lo.id=r.claim_start
  left join story_time hi on hi.tenant_id=k.tenant_id and hi.project_id=k.project_id and hi.id=r.claim_end
  left join story_time moment on moment.tenant_id=k.tenant_id and moment.project_id=k.project_id
  and moment.continuity_id=k.continuity_id and moment.id=${at}
- where k.tenant_id=${tenant} and k.project_id=${project} and k.continuity_id=${c}
- and k.subject_entity is not distinct from ${subject.entity ?? null}::uuid
- and k.subject_unit is not distinct from ${subject.unit ?? null}::uuid and k.predicate=${predicate}
- and (k.scope_unit is null or k.scope_unit=${unit})
+ where k.tenant_id=${tenant} and k.project_id=${project}
+ and k.artifact_id=any(${claims.map((x) => String(x.artifact_id))}::uuid[]) and e.artifact_id=any(${claims.map((x) => String(x.artifact_id))}::uuid[])
  and (${unit}::uuid is null or exists(select from story_unit u where u.tenant_id=k.tenant_id and u.project_id=k.project_id
  and u.continuity_id=k.continuity_id and u.id=${unit} and u.archived_at is null))
  and (e.body->>'authority'<>'canon' or (select enabled from canon_choice opt where opt.tenant_id=k.tenant_id

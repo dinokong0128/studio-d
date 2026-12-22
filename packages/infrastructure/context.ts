@@ -84,10 +84,16 @@ type Manifest = {
 
 // Revision, decision and canon writers advance the project row before publishing.
 // Hold its lock through the local authorization boundary and never call a provider here.
-export async function contexts(tx: TransactionSql, s: Scope, root: string) {
+// A caller that only reads can use its own repeatable read snapshot instead.
+export async function contexts(
+	tx: TransactionSql,
+	s: Scope,
+	root: string,
+	lock = true,
+) {
 	const { tenant, project, actor } = await authorize(tx, s);
 	const [active] =
-		await tx`select planner_epoch from project where tenant_id=${tenant} and id=${project} and archived_at is null for update`;
+		await tx`select planner_epoch from project where tenant_id=${tenant} and id=${project} and archived_at is null ${lock ? tx`for update` : tx``}`;
 	if (!active) throw Error("Inactive project");
 	const [paused] =
 		await tx`select paused from restore_receipt where tenant_id=${tenant} and project_id=${project}`;
