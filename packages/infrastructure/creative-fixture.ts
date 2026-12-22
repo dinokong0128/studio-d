@@ -5,9 +5,9 @@ import type { TransactionSql } from "postgres";
 import { client } from "./index.ts";
 import { authorize, type Scope } from "./manuscript.ts";
 
-export async function fixture(t: TestContext) {
+export async function fixture(t: TestContext, destination?: Scope) {
 	const name = `domain_${randomUUID().replaceAll("-", "")}`;
-	const a = {
+	const a = destination ?? {
 		tenant: randomUUID(),
 		actor: randomUUID(),
 		project: randomUUID(),
@@ -36,7 +36,7 @@ export async function fixture(t: TestContext) {
 			await tx`insert into principal values (${actor},'synthetic',${actor},'human')`;
 			await tx`insert into tenant_membership values (${tenant},${actor},'owner')`;
 		}
-		for (const { tenant, project, actor } of scopes)
+		for (const { tenant, project, actor } of destination ? [] : scopes)
 			await tx`insert into project(tenant_id,id,name,created_by) values(${tenant},${project},'Test',${actor})`;
 		await tx`create role ${tx(name)} nologin nobypassrls`;
 		await tx`grant usage on schema ${tx(name)} to ${tx(name)}`;
@@ -44,6 +44,8 @@ export async function fixture(t: TestContext) {
 		await tx`revoke select on tenant from ${tx(name)}`;
 		await tx`grant update(planner_epoch) on project to ${tx(name)}`;
 		await tx`grant insert on shot_attempt,stored_blob,blob_repair,source_binding,source_snapshot,source_observation,source_attachment,source_span to ${tx(name)}`;
+		if (destination)
+			await tx`grant insert on project,restore_receipt to ${tx(name)}`;
 		await tx`grant insert on artifact,revision,approval_event to ${tx(name)}`;
 		await tx`grant insert on creative_entity,story_time,unit_time,knowledge_claim,canon_choice,universe,continuity,unit_kind,story_unit,storyline,storyline_member,unit_link,order_list,order_entry,order_change,unit_observation to ${tx(name)}`;
 		await tx`grant update(parent_id,archived_at) on story_unit to ${tx(name)}`;
@@ -56,7 +58,7 @@ export async function fixture(t: TestContext) {
 			await client`drop schema ${client(name)} cascade`;
 			await client`drop role ${client(name)}`;
 		} finally {
-			await client.end();
+			if (!destination) await client.end();
 		}
 	});
 	async function setup(tx: TransactionSql) {
@@ -70,5 +72,5 @@ export async function fixture(t: TestContext) {
 			return fn(tx);
 		});
 	}
-	return { scopes, run, setup };
+	return { scopes, run, setup, name };
 }

@@ -159,7 +159,7 @@ test("DIN-80 Tideglass file intake", async (t) => {
 				}),
 				/rollback/,
 			);
-			const part = uuid() + ".part";
+			const part = `${uuid()}.part`;
 			await writeFile(join(dir, part), "partial");
 			const collect = () =>
 				run(s, async (tx) => (await blobs(tx, s, root)).collect());

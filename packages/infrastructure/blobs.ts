@@ -16,13 +16,13 @@ import { authorize, type Scope } from "./manuscript.ts";
 export const sha = (data: string | Buffer) =>
 	createHash("sha256").update(data).digest("hex");
 export function canonical(x: unknown): string {
-	if (Array.isArray(x)) return "[" + x.map(canonical).join(",") + "]";
+	if (Array.isArray(x)) return `[${x.map(canonical).join(",")}]`;
 	if (x && typeof x === "object")
 		return (
 			"{" +
 			Object.entries(x)
 				.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-				.map(([k, v]) => JSON.stringify(k) + ":" + canonical(v))
+				.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`)
 				.join(",") +
 			"}"
 		);
@@ -66,7 +66,7 @@ export async function blobs(tx: TransactionSql, s: Scope, root: string) {
 		if (repair && (!prior || prior.size !== data.length))
 			throw Error("Invalid repair");
 		await mkdir(dir, { recursive: true, mode: 0o700 });
-		const temp = join(dir, randomUUID() + ".part"),
+		const temp = join(dir, `${randomUUID()}.part`),
 			path = join(dir, expected);
 		try {
 			await writeFile(temp, data, { flag: "wx", mode: 0o600, flush: true });

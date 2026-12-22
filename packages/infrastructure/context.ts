@@ -71,6 +71,9 @@ export async function contexts(tx: TransactionSql, s: Scope, root: string) {
 	const [active] =
 		await tx`select planner_epoch from project where tenant_id=${tenant} and id=${project} and archived_at is null for update`;
 	if (!active) throw Error("Inactive project");
+	const [paused] =
+		await tx`select paused from restore_receipt where tenant_id=${tenant} and project_id=${project}`;
+	if (paused) throw Error("Restored project paused");
 	const repo = await manuscripts(tx, s);
 	const store = await blobs(tx, s, root);
 	async function resolve(input: Shot) {
@@ -140,7 +143,7 @@ export async function contexts(tx: TransactionSql, s: Scope, root: string) {
 			(a, b) => Number(b.required) - Number(a.required),
 		)) {
 			const problem = (why: string) =>
-				(need.required ? reasons : omitted).push(need.predicate + " " + why);
+				(need.required ? reasons : omitted).push(`${need.predicate} ${why}`);
 			const fact = await k.fact(
 				{ entity: need.entity },
 				need.predicate,
@@ -227,7 +230,7 @@ export async function contexts(tx: TransactionSql, s: Scope, root: string) {
 			for (const input of old.inputs)
 				if (!manifest.inputs.some((x) => seal(x) === seal(input)))
 					(input.need.required ? reasons : omitOptional).push(
-						input.need.predicate + " version changed",
+						`${input.need.predicate} version changed`,
 					);
 		}
 		const interrupt = reasons.length > 0;
