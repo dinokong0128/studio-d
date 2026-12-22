@@ -9,7 +9,8 @@ export const client = postgres({
 	username: config.PGUSER,
 	password: config.POSTGRES_PASSWORD,
 	connect_timeout: 3,
-	connection: { statement_timeout: 3000 },
+	// JIT compilation costs seconds per planner query and never pays off here.
+	connection: { statement_timeout: 3000, jit: "off" },
 	onnotice: () => {},
 });
 export const db = drizzle(client);
