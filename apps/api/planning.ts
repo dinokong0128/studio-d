@@ -1,3 +1,5 @@
+import { author } from "./author.ts";
+import type { AuthorCommand } from "@studio/contracts";
 import {
 	client,
 	authorize,
@@ -20,6 +22,7 @@ export type Grant = {
 	continuity: string;
 	board: string;
 	source: "local" | "stdio";
+	authorRoot?: string;
 	setup: (tx: TransactionSql) => Promise<void>;
 	active: () => boolean;
 	confirm?: (m: Readonly<Move>) => Promise<boolean>;
@@ -54,6 +57,22 @@ export function planning(g: Grant, project: string) {
 		return l;
 	}
 	return {
+		sheet(epoch: string, unit?: string) {
+			const root = g.authorRoot;
+			if (g.source !== "local" || !root) throw new Denied();
+			return run(true, async (tx) =>
+				(await author(tx, scope, c, root, epoch, false)).read(unit),
+			);
+		},
+		edit(input: AuthorCommand) {
+			const root = g.authorRoot;
+			if (g.source !== "local" || !root) throw new Denied();
+			return run(true, async (tx) =>
+				(await author(tx, scope, c, root, input.epoch, true)).save(
+					input.change,
+				),
+			);
+		},
 		read(q: Query) {
 			return run(false, async (tx) => {
 				const l = await list(tx, q.axis);

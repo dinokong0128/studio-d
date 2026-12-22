@@ -2,6 +2,7 @@
 import { useEffect, useState, useRef } from "react";
 import type { Board, Query, Workspace } from "@studio/contracts";
 import { boardClient } from "./board-client.ts";
+import { ChapterEditor } from "./author.tsx";
 import "./board.css";
 
 type Plot = Board["items"][number];
@@ -14,13 +15,15 @@ function message(error: unknown) {
 export default function Planner({
 	projects,
 }: {
-	projects: { project: string; name: string }[];
+	projects: { project: string; name: string; author?: boolean }[];
 }) {
 	const [q, setQ] = useState<Query>({
 		project: projects[0].project,
 		axis: "publication",
 		limit: 5,
 	});
+	const [editing, setEditing] = useState<{ epoch: string; unit?: string }>();
+	const canEdit = projects.find((x) => x.project === q.project)?.author;
 	const [data, setData] = useState<Board>();
 	const [detail, setDetail] = useState<Workspace>();
 	const [error, setError] = useState("");
@@ -159,6 +162,14 @@ export default function Planner({
 					</span>
 				</div>
 				<div className="links">
+					{canEdit && b && (
+						<button
+							type="button"
+							onClick={() => setEditing({ epoch: b.epoch, unit: row.id })}
+						>
+							Edit chapter
+						</button>
+					)}
 					<button
 						type="button"
 						onClick={() =>
@@ -221,7 +232,26 @@ export default function Planner({
 						</option>
 					))}
 				</select>
+				{canEdit && b && (
+					<button
+						type="button"
+						className="primary"
+						disabled={busy}
+						onClick={() => setEditing({ epoch: b.epoch })}
+					>
+						New chapter
+					</button>
+				)}
 			</header>
+			{editing && (
+				<ChapterEditor
+					key={editing.unit ?? "new"}
+					project={q.project}
+					{...editing}
+					close={() => setEditing(undefined)}
+					refresh={() => change({})}
+				/>
+			)}
 			<fieldset disabled={busy}>
 				<section className="toolbar">
 					<nav>

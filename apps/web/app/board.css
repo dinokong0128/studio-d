@@ -140,6 +140,10 @@
 	color: var(--ink);
 	font-size: 13px;
 }
+.planner .chapter button {
+	margin: 3px;
+	white-space: normal;
+}
 .planner .links button,
 .planner .moves button {
 	padding: 7px 8px;
@@ -246,4 +250,60 @@
 	.summary {
 		margin-bottom: 8px;
 	}
+}
+
+.planner button.primary {
+	color: white;
+	background: var(--forest);
+	border-color: var(--forest);
+}
+.planner button.primary:hover:not(:disabled) {
+	background: #0b4139;
+	color: white;
+}
+.planner .chapter label {
+	display: grid;
+	gap: 6px;
+	margin: 14px 0;
+	font-weight: 600;
+}
+.planner .chapter input,
+.planner .chapter textarea,
+.planner .chapter select {
+	width: 100%;
+	min-width: 0;
+	border: 1px solid #b1c3ba;
+	border-radius: 8px;
+	padding: 10px;
+	font: 400 15px / 1.5 system-ui;
+	color: var(--ink);
+	background: white;
+}
+.planner .chapter textarea {
+	resize: vertical;
+}
+.planner .chapter textarea[name="text"] {
+	font:
+		18px / 1.6 Georgia,
+		serif;
+}
+.planner .chapter details {
+	margin-top: 18px;
+	border-top: 1px solid var(--line);
+	padding: 16px 0;
+}
+.planner .chapter summary {
+	font-weight: 650;
+	cursor: pointer;
+}
+
+.planner .chapter [role="alert"] {
+	color: #902f15;
+}
+.planner .chapter [role="status"] {
+	color: var(--forest);
+}
+.planner .chapter fieldset {
+	min-width: 0;
+	overflow-wrap: anywhere;
 }

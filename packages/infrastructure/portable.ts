@@ -227,12 +227,34 @@ export async function restoreProject(
 	);
 }
 
+// A working backup is a separate owner-selected operation. Ordinary archives
+// always receive an immutable pause receipt, even after recovery is enabled.
+export async function recoverLocal(
+	tx: TransactionSql,
+	s: Scope,
+	root: string,
+	backup: Buffer,
+	expected: string,
+) {
+	const copy = Buffer.from(backup);
+	if (copy.length > 34 * 1024 * 1024 || sha(copy) !== expected)
+		throw Error("Untrusted backup");
+	const header = Buffer.from("studio-local-backup/1\n");
+	if (!copy.subarray(0, header.length).equals(header))
+		throw Error("Not a local backup");
+	const bytes = copy.subarray(header.length);
+	return tx.savepoint((inner) =>
+		loadArchive(inner, s, root, bytes, sha(bytes), true),
+	);
+}
+
 async function loadArchive(
 	tx: TransactionSql,
 	s: Scope,
 	root: string,
 	archive: Buffer,
 	trustedDigest: string,
+	recovering = false,
 ) {
 	if (archive.length > 32 * 1024 * 1024 || sha(archive) !== trustedDigest)
 		throw Error("Untrusted archive");
@@ -368,6 +390,7 @@ async function loadArchive(
  from (select max(seq) high from ${tx(table)}) imported cross join ${seq}
  where high >= last_value`;
 		}
+		if (recovering) return { paused: false, id: data.id };
 		await tx`insert into restore_receipt(tenant_id,project_id,archive_id,digest,actor_id) values(${s.tenant},${s.project},${data.id},${trustedDigest},${s.actor})`;
 		return { paused: true, id: data.id };
 	} catch (error) {

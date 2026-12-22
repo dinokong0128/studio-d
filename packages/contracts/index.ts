@@ -108,3 +108,94 @@ export type Query = z.infer<typeof query>;
 export type Board = z.infer<typeof board>;
 export type Move = z.infer<typeof move>;
 export type Workspace = z.infer<typeof workspace>;
+const title = z.string().trim().min(1).max(180);
+const text = z
+	.string()
+	.min(1)
+	.max(150000)
+	.refine((x) => !!x.trim() && !x.includes("\0"));
+const content = { title, synopsis: z.string().max(4000), text };
+const instant = { day: z.int().min(-1000000).max(1000000) };
+export const authorCommand = z.strictObject({
+	project: id,
+	epoch: num,
+	change: z.discriminatedUnion("kind", [
+		z.strictObject({ kind: z.literal("create"), ...content, ...instant }),
+		z.strictObject({ kind: z.literal("edit"), unit: id, ...content }),
+		z.strictObject({
+			kind: z.literal("approve"),
+			unit: id,
+			plan: id,
+			manuscript: id,
+		}),
+		z.strictObject({
+			kind: z.literal("time"),
+			unit: id,
+			...instant,
+			reason: title,
+		}),
+		z.strictObject({
+			kind: z.literal("requires"),
+			unit: id,
+			target: id,
+			active: z.boolean(),
+			reason: title,
+		}),
+		z.strictObject({ kind: z.literal("line"), unit: id, name: title }),
+		z.strictObject({
+			kind: z.literal("membership"),
+			unit: id,
+			line: id,
+			active: z.boolean(),
+			reason: title,
+		}),
+		z.strictObject({
+			kind: z.literal("work"),
+			unit: id,
+			state: z.enum(["open", "completed", "blocked"]),
+			reason: title,
+		}),
+		z.strictObject({
+			kind: z.literal("shot"),
+			unit: id,
+			manuscript: id,
+			paragraph: z.int().nonnegative(),
+			intent: title,
+			style: title,
+		}),
+	]),
+});
+export type AuthorCommand = z.infer<typeof authorCommand>;
+export const sheetQuery = z.strictObject({
+	project: id,
+	epoch: num,
+	unit: id.optional(),
+});
+export const authorSheet = z.object({
+	units: z.array(z.object({ id, title, required: z.boolean() })),
+	lines: z.array(z.object({ id, name: title, member: z.boolean() })),
+	draft: z
+		.object({
+			unit: id,
+			plan: id,
+			manuscript: id,
+			title,
+			synopsis: z.string(),
+			text: z.string(),
+			day: z.number().nullable(),
+			approved: z.boolean(),
+		})
+		.nullable(),
+	attempts: z.array(
+		z.object({
+			id,
+			intent: z.string(),
+			source: id,
+			review: z.boolean(),
+			match: z.boolean(),
+			reasons: z.array(z.string()),
+		}),
+	),
+});
+export type AuthorSheet = z.infer<typeof authorSheet>;
+export const written = z.object({ unit: id, attempt: id.optional() });

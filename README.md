@@ -81,3 +81,34 @@ Migration 0011 keeps original unit intervals, dependencies and storyline members
 ### Snapshot and approval behavior
 
 A single move uses the affected list version and rereads placement under lock. Archival, reactivation or a competing move on that list invalidates consent. A full order replacement, structural correction, cursor or workspace read still requires an exact snapshot. Shot history retains its interval and optional omissions. Review can suggest matching paragraphs and find attempts by revision. A match grants no authority on a revised manuscript.
+
+## Local synthetic authoring and recovery
+
+Finish First run above. Keep PostgreSQL running. The following launcher starts the API and built web app on loopback. Only use a trusted single-user computer, a development database with schema and role creation privileges, and synthetic text. Anyone with access to the local web port can operate this session.
+
+```sh
+export API_PORT=4159 WEB_PORT=3159
+project="$HOME/Studio-D-rain"
+node apps/api/author-workspace.ts create "$project" "Rain Atlas"
+```
+
+Open http://127.0.0.1:3159 and select **New chapter**. Enter a title, outline, story day and manuscript. Save a draft and review the exact text before approving it. Draft-only chapters appear under **Outside this order**. Use **Edit chapter** to revise a draft, correct its day, record work status, change prerequisites or manage storylines. Enter a reason for structural corrections. Manual chronology order stays independent of story day.
+
+Under **Illustration preparation**, choose an approved paragraph and supply a composition and style for a setting study. The local shot records the paragraph and required inputs for a 1024 × 1024 PNG. This workflow assumes no named cast or location. No image is generated. A new approval or timing correction can flag previous shots for review. Even an exact matching paragraph requires explicit review before preparing a replacement. The editor lists the ten most recent preparations per chapter.
+
+Stop with Ctrl+C. Keep both the private directory and database. Reopen with the same build and port variables.
+
+```sh
+node apps/api/author-workspace.ts open "$project"
+```
+
+To back up, stop the launcher and select an unused file. Store its printed digest separately. Recovery requires the original digest, a compatible build and a **new** absolute directory. It creates an independent database namespace and new access tokens. It never changes the original project or unlocks a paused import.
+
+```sh
+backup="$HOME/Studio-D-rain.backup"
+node apps/api/author-workspace.ts backup "$project" "$backup"
+# Replace the placeholder with the digest saved during backup.
+node apps/api/author-workspace.ts recover "$HOME/Studio-D-rain-copy" "$backup" '<saved digest>'
+```
+
+Local backups are unencrypted and use the existing 32 MiB encoded project limit. The digest checks integrity against a trusted value. A working directory alone is insufficient for recovery. Back up before changing builds as the workspace checks its migration fingerprint. This is a synthetic development exercise, with no automatic upgrades, cloud sync or production recovery guarantee.

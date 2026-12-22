@@ -16,7 +16,11 @@ async function ready() {
 	}
 }
 export default async function Home() {
-	const projects = sessions().map(({ project, name }) => ({ project, name }));
+	const projects = sessions().map(({ project, name, author }) => ({
+		project,
+		name,
+		author,
+	}));
 	if (projects.length) return <Planner projects={projects} />;
 	const online = await ready();
 	return (
