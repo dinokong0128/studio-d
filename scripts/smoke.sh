@@ -4,7 +4,7 @@ node apps/api/dist/main.js &
 api=$!
 node apps/worker/dist/main.js &
 worker=$!
-node apps/web/node_modules/next/dist/bin/next start apps/web -H 127.0.0.1 &
+node apps/web/node_modules/next/dist/bin/next start apps/web -H 127.0.0.1 -p "${WEB_PORT:-3000}" &
 web=$!
 trap 'kill "$web" "$worker" "$api" 2>/dev/null || true' EXIT
 wait_for() {
@@ -16,7 +16,8 @@ wait_for() {
   echo "Timed out waiting for $1" >&2
   return 1
 }
-wait_for 4100/health '"ready"'
-wait_for 4101/health '"ready"'
-wait_for 3000/ 'API and PostgreSQL ready'
+wait_for ${API_PORT:-4100}/health '"ready"'
+wait_for ${WORKER_PORT:-4101}/health '"ready"'
+wait_for ${WEB_PORT:-3000}/ 'API and PostgreSQL ready'
+kill -0 "$api" && kill -0 "$worker" && kill -0 "$web" || exit 1
 echo 'Web, API, database and worker ready'

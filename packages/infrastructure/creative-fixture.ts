@@ -1,0 +1,69 @@
+import { randomUUID } from "node:crypto";
+import type { TestContext } from "node:test";
+import { readMigrationFiles } from "drizzle-orm/migrator";
+import type { TransactionSql } from "postgres";
+import { client } from "./index.ts";
+import { authorize, type Scope } from "./manuscript.ts";
+
+export async function fixture(t: TestContext) {
+	const name = `domain_${randomUUID().replaceAll("-", "")}`;
+	const a = {
+		tenant: randomUUID(),
+		actor: randomUUID(),
+		project: randomUUID(),
+	};
+	const c = {
+		tenant: randomUUID(),
+		actor: randomUUID(),
+		project: randomUUID(),
+	};
+	const scopes = [
+		a,
+		{ ...a, project: randomUUID() },
+		c,
+		{ ...c, project: randomUUID() },
+	];
+	await client.begin(async (tx) => {
+		await tx`create schema ${tx(name)}`;
+		await tx`set local search_path to ${tx(name)}`;
+		for (const migration of readMigrationFiles({
+			migrationsFolder: "packages/infrastructure/migrations",
+		})) {
+			for (const statement of migration.sql) await tx.unsafe(statement);
+		}
+		for (const { tenant, actor } of [a, c]) {
+			await tx`insert into tenant values (${tenant},'Synthetic')`;
+			await tx`insert into principal values (${actor},'synthetic',${actor},'human')`;
+			await tx`insert into tenant_membership values (${tenant},${actor},'owner')`;
+		}
+		for (const { tenant, project, actor } of scopes)
+			await tx`insert into project(tenant_id,id,name,created_by) values(${tenant},${project},'Test',${actor})`;
+		await tx`create role ${tx(name)} nologin nobypassrls`;
+		await tx`grant usage on schema ${tx(name)} to ${tx(name)}`;
+		await tx`grant select on all tables in schema ${tx(name)} to ${tx(name)}`;
+		await tx`revoke select on tenant from ${tx(name)}`;
+		await tx`grant update(planner_epoch) on project to ${tx(name)}`;
+		await tx`grant insert on artifact,revision,approval_event to ${tx(name)}`;
+		await tx`grant update(id) on artifact to ${tx(name)}`;
+	});
+	t.after(async () => {
+		try {
+			await client`drop schema ${client(name)} cascade`;
+			await client`drop role ${client(name)}`;
+		} finally {
+			await client.end();
+		}
+	});
+	async function setup(tx: TransactionSql) {
+		await tx`set local search_path to ${tx(name)}`;
+		await tx`set local role ${tx(name)}`;
+	}
+	function run<T>(scope: Scope, fn: (tx: TransactionSql) => Promise<T>) {
+		return client.begin(async (tx) => {
+			await setup(tx);
+			await authorize(tx, scope);
+			return fn(tx);
+		});
+	}
+	return { scopes, run, setup };
+}

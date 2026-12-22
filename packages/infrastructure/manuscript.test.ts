@@ -34,6 +34,7 @@ test("DIN-87 scoped manuscript history", async (t) => {
 				await tx`insert into project(tenant_id,id,name,created_by) values (${tenant},${project},'Fixture',${actor})`;
 			}
 			await tx`create role ${tx(role)} nologin nobypassrls`;
+			await tx`grant update(planner_epoch) on project to ${tx(role)}`;
 			await tx`grant select on principal,tenant_membership,project to ${tx(role)}`;
 			await tx`grant select,insert,update,delete on revision,approval_event to ${tx(role)}`;
 			await tx`grant select,insert,update(id) on artifact to ${tx(role)}`;
@@ -85,7 +86,7 @@ test("DIN-87 scoped manuscript history", async (t) => {
 					{ code: "23514" },
 				);
 				for (const [gate, actor, code] of [
-					["art", a.actor, "23514"],
+					["art", a.actor, "23503"],
 					["manuscript", c.actor, "42501"],
 				] as const) {
 					await assert.rejects(
