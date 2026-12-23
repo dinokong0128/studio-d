@@ -11,8 +11,8 @@ import { importFile, locate } from "./imports.ts";
 import { blobs, sha } from "./blobs.ts";
 import { shotRequirements, type Shot } from "./context.ts";
 
-export async function tideglass(t: TestContext) {
-	const f = await fixture(t);
+export async function tideglass(t: TestContext, keepOpen = false) {
+	const f = await fixture(t, undefined, keepOpen);
 	const {
 		scopes: [s],
 		run,

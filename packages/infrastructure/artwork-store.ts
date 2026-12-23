@@ -64,7 +64,7 @@ export async function artworkStore<T>(session: Session) {
 		false,
 		async (tx) => (await tx`select current_schema() ns`)[0].ns,
 	);
-	const queue = "art_" + seal([namespace, s]).slice(0, 32);
+	const queue = `art_${seal([namespace, s]).slice(0, 32)}`;
 	await boss.start();
 	await boss.createQueue(queue, {
 		retryLimit: 4,

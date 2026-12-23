@@ -145,7 +145,7 @@ function image(bytes: Buffer, digest: string) {
 		)
 	);
 }
-function prepare(task: Assignment, input: Material) {
+export function prepare(task: Assignment, input: Material) {
 	const { work, selection } = task;
 	const route = catalog.find((c) => c.route === selection.route);
 	const { width, height } = input.output;
