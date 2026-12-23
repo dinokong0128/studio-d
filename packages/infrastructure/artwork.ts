@@ -1,4 +1,5 @@
 import { randomUUID as uuid } from "node:crypto";
+import { supportsReview } from "./offline-provider.ts";
 import { z } from "zod";
 import { sha, seal } from "./blobs.ts";
 import {
@@ -18,6 +19,14 @@ import {
 
 const id = z.uuid(),
 	ids = z.array(id).max(32);
+const ticket = z.strictObject({
+	project: id,
+	run: id,
+	step: id,
+	correlation: id,
+	generation: z.int().nonnegative(),
+	version: z.literal(1),
+});
 const spec = z.strictObject({
 	context: id,
 	route: z.enum(["compact", "wide"]),
@@ -90,6 +99,8 @@ type Step = Intent & {
 		| "blocked";
 	reason?: string;
 	generation: number;
+	delivery?: string;
+	claim?: string;
 	epoch: number;
 	until: number;
 	after: number;
@@ -235,6 +246,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 	}
 	async function dispatch(tx: Tx, r: Art, x: Step, delay = 0) {
 		x.generation++;
+		x.delivery = uuid();
 		x.status = "ready";
 		delete x.reason;
 		const { now } = await clock(tx);
@@ -248,9 +260,21 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				run: r.id,
 				step: x.context,
 				generation: x.generation,
-				correlation: uuid(),
+				correlation: x.delivery,
 			},
 			delay,
+		);
+		await send(
+			tx,
+			{
+				version: 1,
+				project,
+				run: r.id,
+				step: x.context,
+				generation: 0,
+				correlation: x.delivery,
+			},
+			delay + 61,
 		);
 	}
 	async function propagate(tx: Tx, r: Art) {
@@ -273,6 +297,9 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 		const snapshot = await transaction(false, async (tx) => {
 			const r = await load(tx, run);
 			if (r.state.plan || r.state.control !== "active") return;
+			const [trigger] =
+				await tx`select cause from artwork_history where run=${run} and kind in ('approved','scope','resume') order by version desc limit 1`;
+			if (trigger?.cause !== cause) return;
 			const { epoch } = await clock(tx);
 			const [source] =
 				await tx`select encode(content_hash,'hex') hash from effective_revision where revision_id=${r.revision_id} and event_id=${r.event_id} and decision='approve'`;
@@ -299,6 +326,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					!r.state.steps.some((y) => y.shot === p.shot),
 					"Duplicate shot",
 				);
+				if (!supportsReview(x.route, p.prepared.images.length)) {
+					block(x, "review capacity");
+					continue;
+				}
 				x.manifest = p.assignment.manifest;
 				x.shot = p.shot;
 				x.proposal = propose(p);
@@ -367,6 +398,8 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						requireThat(a);
 						a.status = "unknown";
 						x.status = "unknown";
+						x.reason =
+							"Verify provider receipt and cost manually. Reservation held.";
 					} else if (x.status === "claimed" || x.status === "ready") {
 						x.epoch++;
 						x.status = "waiting";
@@ -510,12 +543,17 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			return { p, epoch, children: await verifyChildren(tx, r, x) };
 		});
 	}
-	async function finish(run: string, context: string) {
+	async function finish(run: string, context: string, delivery?: Ticket) {
 		const snapshot = await transaction(false, async (tx) => {
 			const r = await load(tx, run),
 				x = find(r, context),
 				a = last(x);
 			if (!a || x.status !== "stored" || a.status !== "stored" || !a.candidate)
+				return;
+			if (
+				delivery &&
+				(delivery.generation !== x.generation || delivery.correlation !== a.id)
+			)
 				return;
 			const { epoch } = await clock(tx);
 			const p = await preview(tx, session, x, context, a.id);
@@ -578,6 +616,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			const { now } = await clock(tx);
 			if (
 				x.generation !== generation ||
+				x.delivery !== correlation ||
 				r.state.control !== "active" ||
 				x.status !== "ready" ||
 				x.after > now
@@ -587,6 +626,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			x.epoch++;
 			x.until = now + 30000;
 			const attempt = uuid();
+			x.claim = attempt;
 			await save(tx, r, correlation, "claim", {
 				context,
 				attempt,
@@ -714,6 +754,8 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			}
 			if (fault === "lost") {
 				x.status = "unknown";
+				x.reason =
+					"Verify provider receipt and cost manually. Reservation held.";
 				a.status = "unknown";
 			} else {
 				a.receipt = uuid();
@@ -762,9 +804,19 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 		await lab.checkpoint?.("commit", context);
 		if (fault !== "storage") await finish(run, context);
 	}
-	async function recover(run: string) {
+	async function recover(run: string, delivery?: Ticket) {
 		const pending = await transaction(true, async (tx) => {
 			const r = await load(tx, run);
+			if (
+				delivery &&
+				!r.state.steps.some(
+					(x) =>
+						x.context === delivery.step &&
+						(x.claim === delivery.correlation ||
+							x.delivery === delivery.correlation),
+				)
+			)
+				return [];
 			const { now } = await clock(tx);
 			const pending: string[] = [];
 			for (const x of r.state.steps) {
@@ -775,6 +827,8 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					requireThat(a);
 					a.status = "unknown";
 					x.status = "unknown";
+					x.reason =
+						"Verify provider receipt and cost manually. Reservation held.";
 					await save(tx, r, a.id, "manual reconciliation", {
 						context: x.context,
 						held: a.held,
@@ -796,12 +850,12 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 		for (const context of pending) await finish(run, context);
 	}
 	async function handle(job: Ticket) {
-		if (job.project !== project || job.version !== 1) return;
+		if (!ticket.safeParse(job).success || job.project !== project) return;
 		if (job.generation === 0) {
-			await recover(job.run);
+			await recover(job.run, job);
 			return;
 		}
-		if (job.step !== job.run) await finish(job.run, job.step);
+		if (job.step !== job.run) await finish(job.run, job.step, job);
 		await deliver(job);
 	}
 	async function next() {

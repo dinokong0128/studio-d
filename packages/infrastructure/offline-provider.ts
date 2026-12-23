@@ -85,6 +85,9 @@ const catalog = [
 	{ route: "compact", model: "compact/1", inputs: 5 },
 	{ route: "wide", model: "wide/1", inputs: 8 },
 ] as const;
+export function supportsReview(route: string, references: number) {
+	return references < (catalog.find((x) => x.route === route)?.inputs ?? 0);
+}
 const plan = z.strictObject({
 	schema: z.literal("plan/1"),
 	shots: z

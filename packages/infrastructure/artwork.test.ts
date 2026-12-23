@@ -4,6 +4,7 @@ import { randomUUID as uuid } from "node:crypto";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
+import { artworkStore, type Ticket } from "./artwork-store.ts";
 import { client } from "./index.ts";
 import { tideglass } from "./tideglass.ts";
 import { artwork, type Laboratory } from "./artwork.ts";
@@ -307,6 +308,82 @@ test("synthetic durable artwork", async (t) => {
 					await expire();
 				}
 			},
+		},
+	);
+	await check(
+		"pg-boss forged, out-of-order and duplicated tickets cannot create effects",
+		async (f) => {
+			const store = await artworkStore({
+				scope: f.s,
+				setup: f.setup,
+				root: f.root,
+			});
+			const { boss, queue } = store;
+			try {
+				await f.approve();
+				const [job] = await boss.fetch<Ticket>(queue);
+				assert.ok(job);
+				await boss.complete(queue, job.id);
+				const before = (await f.read()).version;
+				for (const ticket of [
+					{ ...job.data, correlation: uuid() },
+					{ ...job.data, generation: 2 },
+					{ ...job.data, project: uuid() },
+				]) {
+					await boss.send(queue, ticket);
+					await f.next();
+				}
+				assert.equal((await f.read()).version, before);
+				assert.equal(f.calls.length, 0);
+				await boss.send(queue, job.data);
+				await boss.send(queue, job.data);
+				await Promise.all([f.next(), f.next()]);
+				await f.drain();
+				assert.equal(f.calls.length, 1);
+				assert.equal(f.charged.length, 1);
+				assert.equal((await f.read()).state.steps[0].attempts.length, 1);
+			} finally {
+				await boss.stop();
+			}
+		},
+	);
+	let interrupt: () => Promise<unknown>;
+	await check(
+		"cancellation after acceptance holds cost and keeps late evidence",
+		async (f) => {
+			interrupt = () => f.act({ kind: "cancel" });
+			await f.approve();
+			await f.drain();
+			const r = await f.read();
+			assert.equal(f.charged.length, 1);
+			assert.equal(r.budget.held, 10);
+			assert.equal(r.state.control, "cancelled");
+			assert.equal(r.state.steps[0].status, "unknown");
+			assert.equal(r.history.at(-1)?.kind, "late");
+		},
+		{
+			async checkpoint(p) {
+				if (p === "accepted") await interrupt();
+			},
+		},
+	);
+	await check(
+		"revocation between QA and selection denies promotion",
+		async (f) => {
+			await f.approve();
+			await f.drain();
+			const x = (await f.read()).state.steps[0],
+				a = x.attempts[0].candidate;
+			assert.ok(a);
+			await f.revoke();
+			await assert.rejects(
+				f.act({
+					kind: "select",
+					choices: [{ context: x.context, candidate: a.id, digest: a.digest }],
+				}),
+				/Stale selection/,
+			);
+			assert.equal((await f.read()).state.steps[0].selected, undefined);
 		},
 	);
 	for (const stop of ["claim", "admission", "commit"]) {
