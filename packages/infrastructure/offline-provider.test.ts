@@ -3,6 +3,7 @@ import { randomUUID as uuid } from "node:crypto";
 import test from "node:test";
 import { sha } from "./blobs.ts";
 import {
+	FakeAdapter,
 	simulate,
 	type Assignment,
 	type Material,
@@ -212,4 +213,40 @@ test("offline vision binds candidate, evidence and attempt exactly", () => {
 	}
 	task.attempt = uuid();
 	assert.equal(submit({}).status, "blocked");
+});
+
+test("offline alternate requires explicit selection and counts the candidate separately", () => {
+	const { task, input } = fixture(6);
+	const fake = new FakeAdapter();
+	const invoke = () => simulate(task, input, undefined, fake);
+	assert.equal(invoke().status, "blocked");
+	assert.deepEqual(fake.calls, []);
+	task.selection.route = "wide";
+	task.attempt = uuid();
+	const proposal = invoke();
+	assert.equal(proposal.status, "proposal");
+	assert.equal(proposal.request.references.length, 6);
+	assert.deepEqual(fake.calls, [proposal.digest]);
+	task.work = {
+		role: "reviewer",
+		operation: "inspectImage",
+		schema: "vision/1",
+		candidate: { id: uuid(), revision: uuid(), digest },
+	};
+	task.attempt = uuid();
+	task.selection.route = "compact";
+	input.references.pop();
+	input.candidateBytes = bytes;
+	assert.equal(invoke().status, "blocked");
+	const last = input.references[4];
+	last.required = false;
+	task.selection.omit = [last.pin.revision];
+	input.candidateBytes = Buffer.alloc(bytes.length);
+	assert.equal(invoke().status, "blocked");
+	assert.deepEqual(fake.calls, [proposal.digest]);
+	input.candidateBytes = bytes;
+	const review = invoke();
+	assert.equal(review.status, "proposal");
+	assert.equal(review.request.references.length, 4);
+	assert.deepEqual(fake.calls, [proposal.digest, review.digest]);
 });
