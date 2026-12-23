@@ -46,12 +46,16 @@ export async function author(
 				moment: string | null;
 				plan_ok: boolean;
 				text_ok: boolean;
+				plan_event: string | null;
+				text_event: string | null;
 				time_version: number | null;
 			}[]
 		>`select u.id as unit,u.plan_id,u.manuscript_id,r.id as plan,r.revision_no,r.body,r.body->>'title' as title,r.body->>'synopsis' as synopsis,m.id as manuscript,m.manuscript_text as text,
  t.ordinal::int as day,t.id as moment,d.version as time_version,
  exists(select from effective_revision where artifact_id=u.plan_id and revision_id=r.id and decision='approve') plan_ok,
- exists(select from effective_revision where artifact_id=u.manuscript_id and revision_id=m.id and decision='approve') text_ok
+ exists(select from effective_revision where artifact_id=u.manuscript_id and revision_id=m.id and decision='approve') text_ok,
+ (select event_id from effective_revision where artifact_id=u.plan_id and revision_id=r.id) plan_event,
+ (select event_id from effective_revision where artifact_id=u.manuscript_id and revision_id=m.id) text_event
  from story_unit u
  join lateral(select * from revision where artifact_id=u.plan_id order by revision_no desc limit 1) r on true
  join lateral(select * from revision where artifact_id=u.manuscript_id order by revision_no desc limit 1) m on true
@@ -167,7 +171,7 @@ export async function author(
 					await repo.recordDecision(
 						d.plan,
 						"approve",
-						null,
+						d.plan_event,
 						"Owner reviewed outline",
 						"story_plan",
 					);
@@ -175,7 +179,7 @@ export async function author(
 					await repo.recordDecision(
 						d.manuscript,
 						"approve",
-						null,
+						d.text_event,
 						"Owner reviewed text",
 					);
 				break;

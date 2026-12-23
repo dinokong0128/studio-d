@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { client, PlannerConflict } from "@studio/infrastructure";
+import { client, manuscripts, PlannerConflict } from "@studio/infrastructure";
 import {
 	createProject,
 	backupProject,
@@ -124,7 +124,24 @@ test("DIN-90 · author, correct, prepare, recover and continue independently", a
 		});
 		return d.manuscript;
 	};
+	await approve();
+	// A withdrawn approval can be given again.
+	await client.begin(async (tx) => {
+		await store.setup(tx);
+		const repo = await manuscripts(tx, store.scope);
+		for (const r of await tx`select e.revision_id,e.event_id,e.kind from effective_revision e
+ join story_unit u on e.artifact_id in (u.plan_id,u.manuscript_id) where u.id=${unit}`)
+			await repo.recordDecision(
+				r.revision_id,
+				"revoke",
+				r.event_id,
+				"Second thoughts",
+				r.kind,
+			);
+	});
+	assert.equal((await sheet(unit)).draft?.approved, false);
 	const manuscript = await approve();
+	assert.equal((await sheet(unit)).draft?.approved, true);
 	const shot = {
 		kind: "shot" as const,
 		unit,

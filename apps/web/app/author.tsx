@@ -56,6 +56,8 @@ export function ChapterEditor({
 	function show(next: AuthorSheet) {
 		setSheet(next);
 		setNewer(null);
+		// Only a loaded result proves the last ID is used and safe to replace.
+		setFresh(crypto.randomUUID());
 		setDirty(false);
 		setVersion((v) => v + 1);
 	}
@@ -87,7 +89,6 @@ export function ChapterEditor({
 			const r = await api.edit({ project, change });
 			saved = true;
 			setDirty(false);
-			setFresh(crypto.randomUUID());
 			refresh();
 			show(await api.sheet(project, r.unit));
 			setReason("");
