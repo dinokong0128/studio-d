@@ -418,7 +418,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						correlation: key,
 					});
 			} else {
-				requireThat(s.control === "active" && s.plan);
+				// An invalid proposal must not strand the manuscript's unique run.
+				requireThat(
+					s.control === "active" && (input.kind === "scope" || s.plan),
+				);
 				if (input.kind === "scope") {
 					requireThat(!s.grant);
 					s.steps = scopeSteps(input.steps);
@@ -460,7 +463,12 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						else {
 							const a = x.attempts.find((a) => a.candidate?.id === c.candidate);
 							requireThat(
-								x.status === "review" &&
+								// A later correction can exhaust its budget or retries. Its
+								// failure does not revoke earlier, independently reviewed bytes.
+								(x.status === "review" ||
+									(x.status === "blocked" &&
+										x.corrections > 0 &&
+										(x.reason === "limit" || x.reason === "exhausted"))) &&
 									a?.status === "verified" &&
 									a.qa &&
 									a.candidate?.digest === c.digest,
@@ -472,6 +480,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							);
 							x.status = "selected";
 						}
+						delete x.reason;
 						x.selected = c;
 					}
 				} else {
