@@ -181,8 +181,8 @@ test("DIN-90 · author, correct, prepare, recover and continue independently", a
 	const { used } = await p.backup();
 	const digest = await backupProject(root, backup);
 	const bytes = await readFile(backup);
-	const share = bytes.length / archiveLimit;
-	assert.ok(Math.abs(used - share) < share * 0.02, `${used} for ${share}`);
+	const payload = bytes.length - bytes.indexOf(10) - 1;
+	assert.equal(used * archiveLimit, payload);
 	assert.throws(
 		() => planning({ ...grant, source: "stdio" }, project).backup(),
 		Denied,

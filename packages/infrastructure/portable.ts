@@ -197,19 +197,47 @@ function summarize(graph: Record<Table, string[]>) {
 
 export const archiveLimit = 32 * 1024 * 1024;
 export class ArchiveLimit extends Error {}
-// Close to the exact archive size, without reading files or building the archive.
+type Contents = Pick<
+	z.infer<typeof packet>,
+	"cutoff" | "inventory" | "records" | "files"
+>;
+function envelope(s: Scope, contents: Contents) {
+	return canonical({
+		format: "studio-d/2",
+		id: randomUUID(),
+		tenant: s.tenant,
+		project: s.project,
+		exclusions: "identities,credentials,leases,jobs,grants,logs",
+		...contents,
+	});
+}
+// The exact length of the archive that exportProject would build from this
+// snapshot. PostgreSQL measures the rows, and no file is read.
 export async function archiveSize(tx: TransactionSql, s: Scope) {
 	await authorize(tx, s);
-	let total = 0;
+	await tx`set local time zone 'UTC'`;
+	const digest = "0".repeat(64);
+	const inventory: Contents["inventory"] = {};
+	const records: Contents["records"] = {};
+	let content = 0;
 	for (const table of await present(tx)) {
-		const [row] =
-			await tx`select coalesce(sum(octet_length(to_json((${encoded(tx, table)})::text)::text)+1),0)::float8 size from ${tx(table)} r`;
-		// Each table also has an inventory line of about 150 bytes.
-		total += row.size + 150;
+		const [{ count, size }] =
+			await tx`select count(*)::int count,coalesce(sum(octet_length(to_json((${encoded(tx, table)})::text)::text)),0)::float8 size from ${tx(table)} r`;
+		const list = size + Math.max(count - 1, 0);
+		inventory[table] = { count, size: list + 2, digest };
+		records[table] = [];
+		content += list;
 	}
-	const [files] =
-		await tx`select coalesce(sum(4*ceil(size/3.0)+110),0)::float8 size from stored_blob`;
-	return total + files.size;
+	const files = [];
+	for (const { size } of await tx`select size from stored_blob`) {
+		files.push({ digest, size, base64: "" });
+		content += 4 * Math.ceil(size / 3);
+	}
+	const cutoff = "0000-00-00T00:00:00.000000Z";
+	return (
+		Buffer.byteLength(envelope(s, { cutoff, inventory, records, files })) +
+		content
+	);
 }
 export async function exportProject(
 	tx: TransactionSql,
@@ -223,18 +251,14 @@ export async function exportProject(
 	const graph = await records(tx);
 	const [stamp] =
 		await tx`select to_char(transaction_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cutoff`;
-	const data = packet.parse({
-		format: "studio-d/2",
-		id: randomUUID(),
-		tenant: s.tenant,
-		project: s.project,
-		cutoff: stamp.cutoff,
-		inventory: summarize(graph),
-		exclusions: "identities,credentials,leases,jobs,grants,logs",
-		records: graph,
-		files: await verify(tx, s, root),
-	});
-	const archive = Buffer.from(canonical(data));
+	const archive = Buffer.from(
+		envelope(s, {
+			cutoff: stamp.cutoff,
+			inventory: summarize(graph),
+			records: graph,
+			files: await verify(tx, s, root),
+		}),
+	);
 	if (archive.length > archiveLimit)
 		throw new ArchiveLimit("Local archive limit");
 	return { archive, digest: sha(archive) };

@@ -1,6 +1,7 @@
 // Run after the web build with pnpm test:browser. Needs Playwright's Chromium.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -185,5 +186,144 @@ test("The chapter editor keeps typed text and never duplicates saved work", asyn
 				.allTextContents(),
 			["Leave · Coast", "Leave · Storm"],
 		);
+	});
+
+	await t.test("backup advice stays current near the real limit", async () => {
+		const setup = await open();
+		const target = {
+			project: await setup.getByLabel("Universe").inputValue(),
+			unit: await setup
+				.locator("[data-unit]")
+				.first()
+				.getAttribute("data-unit"),
+		};
+		// Real saves until the next one crosses the limit.
+		await setup.evaluate(async ({ project, unit }) => {
+			const call = async (action: string, payload: object) => {
+				const r = await fetch("/planner", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ action, payload }),
+				});
+				if (!r.ok) throw Error(`${action} ${r.status}`);
+				return r.json();
+			};
+			for (let n = 0, step = 0, used = 0; used + step < 1; n++) {
+				const { draft } = await call("sheet", { project, unit });
+				const { base, title, synopsis } = draft;
+				const text = `${n}\n${'"Rain" \\\n'.repeat(14000)}`;
+				const change = { kind: "edit", unit, base, title, synopsis, text };
+				await call("edit", { project, change });
+				const next = (await call("backup", { project })).used;
+				step = next - used;
+				used = next;
+			}
+		}, target);
+		const advice = (page: Page) => page.locator("main").getByRole("alert");
+		const near = /uses 9\d% of the backup size limit/;
+		const over = "too large to back up";
+		const mine = await open();
+		const theirs = await open();
+		const idle = await open();
+		for (const page of [mine, theirs, idle])
+			await advice(page).getByText(near).waitFor();
+		// The save commits, but its response never arrives.
+		await mine.getByRole("button", { name: "New chapter" }).click();
+		await mine.locator("input[name=title]").fill("Squall");
+		// Longer than the saves above, so it must cross the limit.
+		// Typing this much through the keyboard path is too slow.
+		await text(mine).evaluate((area: HTMLTextAreaElement) => {
+			area.value = '"Rain" \\\n'.repeat(15000);
+			area.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		await lose(mine, "edit", true);
+		await save(mine);
+		const editor = mine.getByRole("dialog");
+		await editor.getByText("Failed to fetch").waitFor();
+		await editor.getByText(over).waitFor();
+		assert.equal(await editor.getByText(near).count(), 0);
+		const refresh = theirs.getByRole("button", { name: "Refresh" });
+		await refresh.click();
+		await advice(theirs).getByText(over).waitFor();
+		await idle.evaluate(() => window.dispatchEvent(new Event("focus")));
+		await advice(idle).getByText(over).waitFor();
+		// A failed check replaces the old advice, and the next one recovers.
+		await lose(theirs, "backup", false);
+		await refresh.click();
+		await advice(theirs).getByText("could not be checked").waitFor();
+		assert.equal(await advice(theirs).getByText(over).count(), 0);
+		await refresh.click();
+		await advice(theirs).getByText(over).waitFor();
+	});
+
+	await t.test("backup advice belongs to the open project", async (t) => {
+		// A second web process with two projects. Its API calls are all stubbed.
+		const port = String(Number(process.env.WEB_PORT ?? 3000) + 1);
+		const [first, second] = [randomUUID(), randomUUID()];
+		const web = spawn(
+			process.execPath,
+			[
+				"node_modules/next/dist/bin/next",
+				"start",
+				"-H",
+				"127.0.0.1",
+				"-p",
+				port,
+			],
+			{
+				cwd: "apps/web",
+				stdio: ["ignore", "ignore", "inherit"],
+				env: {
+					...process.env,
+					NODE_ENV: "production",
+					STUDIO_BOARDS: JSON.stringify(
+						[first, second].map((project) => ({
+							project,
+							name: project,
+							author: true,
+							token: randomUUID(),
+						})),
+					),
+				},
+			},
+		);
+		const stopped = once(web, "exit");
+		t.after(async () => {
+			web.kill("SIGTERM");
+			await stopped;
+		});
+		const url = `http://127.0.0.1:${port}`;
+		for (let attempt = 0; ; attempt++) {
+			if (await fetch(url).catch(() => null)) break;
+			assert.ok(web.exitCode === null && attempt < 60, "Startup failed");
+			await delay(500);
+		}
+		const page = await browser.newPage();
+		page.setDefaultTimeout(10000);
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let checks = 0;
+		await page.route("**/planner", async (route) => {
+			const { action, payload } = route.request().postDataJSON();
+			if (action !== "backup") return route.fulfill({ status: 500 });
+			checks++;
+			if (payload.project === second) await held;
+			await route.fulfill({
+				json: { used: payload.project === second ? 0.8 : 0.9 },
+			});
+		});
+		await page.goto(url);
+		await page.getByText("uses 90% of the backup").waitFor();
+		await page.getByLabel("Universe").selectOption(second);
+		await page.getByText("uses 90% of the backup").waitFor({ state: "hidden" });
+		// Requests made during a check share one more check.
+		const before = checks;
+		for (let i = 0; i < 5; i++)
+			await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+		release();
+		await page.getByText("uses 80% of the backup").waitFor();
+		assert.ok(checks <= before + 1, `${checks - before} extra checks`);
 	});
 });

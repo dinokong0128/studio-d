@@ -15,7 +15,7 @@ export function ChapterEditor({
 	unit?: string;
 	warning: string;
 	close: () => void;
-	refresh: () => void;
+	refresh: (uncertain?: boolean) => void;
 }) {
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [sheet, setSheet] = useState<AuthorSheet>();
@@ -103,6 +103,8 @@ export function ChapterEditor({
 			);
 			dialog.current?.scrollTo({ top: 0 });
 		} catch (e) {
+			// A lost response can hide a completed save.
+			if (!saved) refresh(true);
 			if (!saved && (e as { status?: number }).status === 409)
 				return await conflict(change).catch(() =>
 					setError(

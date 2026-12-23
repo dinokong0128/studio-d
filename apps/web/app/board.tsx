@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import type { Board, Query, Workspace } from "@studio/contracts";
 import { boardClient } from "./board-client.ts";
 import { ChapterEditor } from "./author.tsx";
@@ -16,8 +16,42 @@ function backupNotice(used: number) {
 	if (used > 1)
 		return "This project is too large to back up. You can keep editing, but new work is not protected. Keep your own copy of new text.";
 	if (used >= 0.7)
-		return `This project uses ${Math.floor(used * 100)}% of the backup size limit. Every save or move adds to it, and backups stop working at 100%. Stop the app and back up now.`;
+		return `This project uses ${Math.floor(used * 100)}% of the backup size limit. Every save or move adds to it, and backups stop working above 100%. Stop the app and back up now.`;
 	return "";
+}
+
+// The backup size is checked apart from the board. An empty project is not checked.
+function useBackupNotice(project: string) {
+	const [notice, setNotice] = useState({ project: "", text: "" });
+	const target = useRef("");
+	const wanted = useRef(false);
+	const running = useRef(false);
+	// One check runs at a time. A request made meanwhile starts one more after it.
+	const check = useCallback(async (uncertain = false) => {
+		if (uncertain) setNotice({ project: "", text: "" });
+		wanted.current = true;
+		if (running.current) return;
+		running.current = true;
+		while (wanted.current && target.current) {
+			wanted.current = false;
+			const project = target.current;
+			const text = await api
+				.backup(project)
+				.then(({ used }) => backupNotice(used))
+				.catch(() => "The backup size could not be checked.");
+			if (!wanted.current) setNotice({ project, text });
+		}
+		running.current = false;
+	}, []);
+	useEffect(() => {
+		target.current = project;
+		check();
+		// Another window may have saved meanwhile.
+		const focus = () => check();
+		window.addEventListener("focus", focus);
+		return () => window.removeEventListener("focus", focus);
+	}, [project, check]);
+	return [notice.project === project ? notice.text : "", check] as const;
 }
 
 export default function Planner({
@@ -72,24 +106,7 @@ export default function Planner({
 			document.getElementById(focus)?.scrollIntoView({ block: "start" });
 		}
 	}, [detail, focus]);
-	// Checked apart from the board, on opening a project and after each save or move.
-	const [saves, setSaves] = useState(0);
-	const [backup, setBackup] = useState("");
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a save or move changes the size.
-	useEffect(() => {
-		let current = true;
-		if (canEdit)
-			api
-				.backup(q.project)
-				.then(({ used }) => backupNotice(used))
-				.catch(() => "The backup size could not be checked.")
-				.then((text) => {
-					if (current) setBackup(text);
-				});
-		return () => {
-			current = false;
-		};
-	}, [q.project, canEdit, saves]);
+	const [backup, checkBackup] = useBackupNotice(canEdit ? q.project : "");
 	const b = loading ? undefined : data;
 	async function inspect(row: Plot, target: string) {
 		if (!b) return;
@@ -126,8 +143,10 @@ export default function Planner({
 				command: crypto.randomUUID(),
 			});
 			change({});
-			setSaves((n) => n + 1);
+			checkBackup();
 		} catch (e) {
+			// A lost response can hide a completed move.
+			checkBackup(true);
 			setError(message(e));
 		} finally {
 			setBusy(false);
@@ -275,9 +294,9 @@ export default function Planner({
 					{...editing}
 					warning={backup}
 					close={() => setEditing(undefined)}
-					refresh={() => {
+					refresh={(uncertain) => {
 						change({});
-						setSaves((n) => n + 1);
+						checkBackup(uncertain);
 					}}
 				/>
 			)}
@@ -318,7 +337,13 @@ export default function Planner({
 								))}
 						</optgroup>
 					</select>
-					<button type="button" onClick={() => change({})}>
+					<button
+						type="button"
+						onClick={() => {
+							change({});
+							checkBackup();
+						}}
+					>
 						Refresh
 					</button>
 				</section>
