@@ -37,6 +37,7 @@ const inventory = [
 	"source_attachment",
 	"source_span",
 	"shot_attempt",
+	"artwork_history",
 ] as const;
 type Table = (typeof inventory)[number];
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
