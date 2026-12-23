@@ -11,7 +11,8 @@
     "worker": "node apps/worker/main.ts",
     "web": "pnpm --filter @studio/web dev",
     "migrate": "node packages/infrastructure/migrate.ts",
-    "test": "node --test apps/api/*.test.ts packages/infrastructure/*.test.ts",
+    "test": "node --test apps/api/*.test.ts packages/infrastructure/*.test.ts && node --test apps/api/author-load.ts",
+    "test:browser": "node --test apps/api/author-browser.ts",
     "lint": "biome lint apps/*/*.ts apps/web/app packages",
     "typecheck": "tsc --noEmit",
     "build": "pnpm -r run build",
@@ -20,6 +21,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2",
     "@types/node": "^24",
+    "playwright": "1.63.0",
     "typescript": "~5.9.3"
   }
 }

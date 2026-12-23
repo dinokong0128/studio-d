@@ -1,3 +1,5 @@
+import { sessions } from "./session.ts";
+import Planner from "./board.tsx";
 import { health } from "@studio/contracts";
 export const dynamic = "force-dynamic";
 async function ready() {
@@ -14,6 +16,12 @@ async function ready() {
 	}
 }
 export default async function Home() {
+	const projects = sessions().map(({ project, name, author }) => ({
+		project,
+		name,
+		author,
+	}));
+	if (projects.length) return <Planner projects={projects} />;
 	const online = await ready();
 	return (
 		<main>

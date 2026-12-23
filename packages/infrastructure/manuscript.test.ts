@@ -35,7 +35,7 @@ test("DIN-87 scoped manuscript history", async (t) => {
 			}
 			await tx`create role ${tx(role)} nologin nobypassrls`;
 			await tx`grant update(planner_epoch) on project to ${tx(role)}`;
-			await tx`grant select on principal,tenant_membership,project to ${tx(role)}`;
+			await tx`grant select on principal,tenant_membership,project,restore_receipt to ${tx(role)}`;
 			await tx`grant select,insert,update,delete on revision,approval_event to ${tx(role)}`;
 			await tx`grant select,insert,update(id) on artifact to ${tx(role)}`;
 			await tx`set local role ${tx(role)}`;

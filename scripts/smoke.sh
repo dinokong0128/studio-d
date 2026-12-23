@@ -21,3 +21,9 @@ wait_for ${WORKER_PORT:-4101}/health '"ready"'
 wait_for ${WEB_PORT:-3000}/ 'API and PostgreSQL ready'
 kill -0 "$api" && kill -0 "$worker" && kill -0 "$web" || exit 1
 echo 'Web, API, database and worker ready'
+
+# Release only the readiness processes above before reusing the isolated ports.
+kill "$web" "$worker" "$api"
+wait "$web" "$worker" "$api" || true
+trap - EXIT
+node --test apps/api/planner-restart.ts

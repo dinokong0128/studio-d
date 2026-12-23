@@ -26,5 +26,7 @@ jobs:
           pnpm migrate
       - run: pnpm check
       - run: bash scripts/smoke.sh
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
+      - run: pnpm test:browser
       - if: always()
         run: docker compose down -v
