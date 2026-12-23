@@ -16,7 +16,7 @@ function backupNotice(used: number) {
 	if (used > 1)
 		return "This project is too large to back up. You can keep editing, but new work is not protected. Keep your own copy of new text.";
 	if (used >= 0.7)
-		return `This project uses ${Math.floor(used * 100)}% of the backup size limit. Every save adds to it, and backups stop working at 100%. Stop the app and back up now.`;
+		return `This project uses ${Math.floor(used * 100)}% of the backup size limit. Every save or move adds to it, and backups stop working at 100%. Stop the app and back up now.`;
 	return "";
 }
 
@@ -72,10 +72,10 @@ export default function Planner({
 			document.getElementById(focus)?.scrollIntoView({ block: "start" });
 		}
 	}, [detail, focus]);
-	// Checked apart from the board, on opening a project and after each save.
+	// Checked apart from the board, on opening a project and after each save or move.
 	const [saves, setSaves] = useState(0);
 	const [backup, setBackup] = useState("");
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a save changes the size.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a save or move changes the size.
 	useEffect(() => {
 		let current = true;
 		if (canEdit)
@@ -126,6 +126,7 @@ export default function Planner({
 				command: crypto.randomUUID(),
 			});
 			change({});
+			setSaves((n) => n + 1);
 		} catch (e) {
 			setError(message(e));
 		} finally {
@@ -266,12 +267,13 @@ export default function Planner({
 					</button>
 				)}
 			</header>
-			{canEdit && backup && <p role="alert">{backup}</p>}
+			{canEdit && backup && !editing && <p role="alert">{backup}</p>}
 			{editing && (
 				<ChapterEditor
 					key={editing.unit ?? "new"}
 					project={q.project}
 					{...editing}
+					warning={backup}
 					close={() => setEditing(undefined)}
 					refresh={() => {
 						change({});

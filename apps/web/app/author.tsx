@@ -7,11 +7,13 @@ const api = boardClient();
 export function ChapterEditor({
 	project,
 	unit,
+	warning,
 	close,
 	refresh,
 }: {
 	project: string;
 	unit?: string;
+	warning: string;
 	close: () => void;
 	refresh: () => void;
 }) {
@@ -138,6 +140,7 @@ export function ChapterEditor({
 			<small>
 				SYNTHETIC WORKSPACE　 /　 {d?.approved ? "APPROVED" : "DRAFT"}
 			</small>
+			{warning && <p role="alert">{warning}</p>}
 			{notice && <p role="status">{notice}</p>}
 			{error && <p role="alert">{error}</p>}
 			{sheet ? (

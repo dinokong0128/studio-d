@@ -152,7 +152,7 @@ node apps/api/author-workspace.ts backup "$project" "$backup"
 node apps/api/author-workspace.ts recover "$HOME/Studio-D-rain-copy" "$backup" '<saved digest>'
 ```
 
-Local backups are unencrypted and use the existing 32 MiB encoded project limit. Every save adds to it. The app warns from 70% of the limit and again once a project is too large to back up. The digest checks integrity against a trusted value. A working directory alone is insufficient for recovery. This is a synthetic development exercise, with no cloud sync or production recovery guarantee.
+Local backups are unencrypted and use the existing 32 MiB encoded project limit. Every save or move adds to it. The app warns from 70% of the limit and again once a project is too large to back up. The digest checks integrity against a trusted value. A working directory alone is insufficient for recovery. This is a synthetic development exercise, with no cloud sync or production recovery guarantee.
 
 Opening or backing up a project with a later build upgrades it in one transaction. A failed upgrade changes nothing. It first saves the previous version as `before-upgrade-<digest>.backup` in the project directory, with its digest in the name. A project above the backup limit is upgraded without that copy, with a printed warning. Older builds then refuse the project. Stop every launcher using a project before upgrading it.
 

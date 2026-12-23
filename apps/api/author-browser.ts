@@ -68,6 +68,11 @@ test("The chapter editor keeps typed text and never duplicates saved work", asyn
 		await page.locator("input[name=title]").fill(title);
 		await text(page).fill(body);
 	}
+	async function approve(page: Page) {
+		await page.getByRole("button", { name: "Approve saved version" }).click();
+		await page.getByText("Plan and manuscript approved.").waitFor();
+		await page.getByRole("button", { name: "Close" }).click();
+	}
 	// Fail the next request of one kind, before or after the server handles it.
 	async function lose(page: Page, action: string, handled: boolean) {
 		let armed = true;
@@ -144,7 +149,17 @@ test("The chapter editor keeps typed text and never duplicates saved work", asyn
 		await text(page).fill("One save too many");
 		await save(page);
 		await saved(page).waitFor();
-		await page.getByText("too large to back up").waitFor();
+		// The open editor covers the board, so the warning must be inside it.
+		const editor = page.getByRole("dialog");
+		await editor.getByText("too large to back up").waitFor();
+		await approve(page);
+		await alert.getByText("too large to back up").waitFor();
+		// Only approved chapters can be moved.
+		await edit(page, "Harbor");
+		await approve(page);
+		used = 0.8;
+		await page.getByRole("button", { name: "Move Harbor up" }).click();
+		await alert.getByText("uses 80% of the backup size limit").waitFor();
 	});
 
 	await t.test("a lost response does not block later storylines", async () => {
