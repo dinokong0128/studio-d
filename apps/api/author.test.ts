@@ -103,6 +103,49 @@ test("DIN-90 · author, correct, prepare, recover and continue independently", a
 		PlannerConflict,
 	);
 	assert.deepEqual((await sheet(unit)).draft, before);
+	// So must a failure after the new story day has been written.
+	const schema = client(store.schema);
+	const moments = async () =>
+		(await client`select id from ${schema}.story_time order by id`).map(
+			(x) => x.id,
+		);
+	const dated = await moments();
+	const correct = {
+		kind: "edit" as const,
+		unit,
+		title: "Tide",
+		synopsis: "Corrected outline",
+		text: "Corrected manuscript",
+		correction: { day: 3, reason: "Storm moved" },
+	};
+	await client`alter table ${schema}.unit_time add constraint reject_correction check(version=1)`;
+	await assert.rejects(edit(correct), /reject_correction/);
+	await client`alter table ${schema}.unit_time drop constraint reject_correction`;
+	assert.deepEqual((await sheet(unit)).draft, before);
+	assert.deepEqual(await moments(), dated);
+	// An accepted correction commits the text, outline and day together.
+	await edit(correct);
+	const after = (await sheet(unit)).draft;
+	assert.ok(after);
+	assert.deepEqual(
+		[after.text, after.synopsis, after.day],
+		[correct.text, correct.synopsis, 3],
+	);
+	// Correcting only the day adds no manuscript or outline revision.
+	await edit({ ...correct, correction: { day: 2, reason: "Storm passed" } });
+	const redated = (await sheet(unit)).draft;
+	assert.deepEqual(
+		[redated?.manuscript, redated?.plan, redated?.day],
+		[after.manuscript, after.plan, 2],
+	);
+	// Restore the text that the shot steps below refer to.
+	await edit({
+		kind: "edit",
+		unit,
+		title: create.title,
+		synopsis: create.synopsis,
+		text: create.text,
+	});
 	const target = (await edit({ ...create, unit: uuid(), title: "Harbor" }))
 		.unit;
 	await edit({ kind: "line", unit, line: uuid(), name: "The coast" });

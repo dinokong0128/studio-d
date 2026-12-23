@@ -13,6 +13,9 @@ import { client } from "@studio/infrastructure";
 const origin = `http://127.0.0.1:${process.env.WEB_PORT ?? 3000}`;
 
 test("The chapter editor keeps typed text and never duplicates saved work", async (t) => {
+	// Closed first, because the web server waits for open pages before it stops.
+	const browser = await chromium.launch();
+	t.after(() => browser.close());
 	const temp = await mkdtemp(join(tmpdir(), "studio-browser-"));
 	const root = join(temp, "project");
 	const app = spawn(
@@ -41,8 +44,6 @@ test("The chapter editor keeps typed text and never duplicates saved work", asyn
 		assert.ok(app.exitCode === null && attempt < 90, "Startup failed");
 		await delay(500);
 	}
-	const browser = await chromium.launch();
-	t.after(() => browser.close());
 
 	async function open() {
 		const page = await browser.newPage();
@@ -148,7 +149,7 @@ test("The chapter editor keeps typed text and never duplicates saved work", asyn
 			await page.locator("input[name=day]").fill("0");
 			await lose(page, "edit", true);
 			await save(page);
-			await page.getByRole("alert").waitFor();
+			await page.getByRole("alert").getByText("Failed to fetch").waitFor();
 			await text(page).fill("Wind rises");
 			await save(page);
 			await page.getByText("Newer saved version").waitFor();
@@ -159,6 +160,75 @@ test("The chapter editor keeps typed text and never duplicates saved work", asyn
 			await edit(check, "Reef");
 			assert.equal(await text(check).inputValue(), "Wind rises");
 			assert.equal(await check.locator("input[name=day]").inputValue(), "0");
+		},
+	);
+
+	await t.test(
+		"a retry keeps another author's day unless this author changed it",
+		async () => {
+			const page = await open();
+			await fill(page, "Cliff", "Gulls");
+			await lose(page, "sheet", false);
+			await save(page);
+			await page.getByText("Close and reopen this chapter").waitFor();
+			const theirs = await open();
+			await edit(theirs, "Cliff");
+			await theirs.getByText("Dependencies and storylines").click();
+			await theirs.getByLabel("Reason for this change").fill("Tide turned");
+			await theirs.locator("input[name=day]").fill("5");
+			await theirs.getByRole("button", { name: "Correct day" }).click();
+			await saved(theirs).waitFor();
+			await text(page).fill("Gulls return");
+			await save(page);
+			await page.getByText("Saved story day 5").waitFor();
+			assert.equal(await page.locator("input[name=day]").inputValue(), "5");
+			assert.equal(await page.locator("input[name=dayReason]").count(), 0);
+			await save(page);
+			await saved(page).waitFor();
+			const check = await open();
+			await edit(check, "Cliff");
+			assert.equal(await text(check).inputValue(), "Gulls return");
+			assert.equal(await check.locator("input[name=day]").inputValue(), "5");
+		},
+	);
+
+	await t.test(
+		"a correction keeps its reason while typing and hides a replaced version",
+		async () => {
+			const page = await open();
+			await fill(page, "Dune", "Sand");
+			await lose(page, "sheet", false);
+			await save(page);
+			await page.getByText("Close and reopen this chapter").waitFor();
+			const day = page.locator("input[name=day]");
+			const reason = page.getByLabel("Reason for story day correction");
+			await day.fill("2");
+			await save(page);
+			await page.getByText("Saved story day 1").waitFor();
+			await reason.fill("Wind rose");
+			// Typing 12 passes through the saved day 1.
+			await day.fill("");
+			assert.equal(await reason.count(), 0);
+			await day.pressSequentially("12");
+			assert.equal(await reason.inputValue(), "Wind rose");
+			await page.unroute("**/planner");
+			await lose(page, "sheet", false);
+			await save(page);
+			await page.getByText("Close and reopen this chapter").waitFor();
+			assert.equal(await page.getByText("Newer saved version").count(), 0);
+			// The next save still finds the same chapter and its corrected day.
+			await text(page).fill("Sand shifts");
+			await save(page);
+			await page.getByText("Saved story day 12").waitFor();
+			assert.equal(await reason.count(), 0);
+			await save(page);
+			await saved(page).waitFor();
+			const check = await open();
+			await chapter(check, "Dune").first().waitFor();
+			assert.equal(await chapter(check, "Dune").count(), 1);
+			await edit(check, "Dune");
+			assert.equal(await text(check).inputValue(), "Sand shifts");
+			assert.equal(await check.locator("input[name=day]").inputValue(), "12");
 		},
 	);
 
