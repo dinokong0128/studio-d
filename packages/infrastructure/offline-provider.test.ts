@@ -44,6 +44,7 @@ function fixture(count = 1) {
 		intent: "Pier",
 		sources: [{ ...pin(), span: uuid(), quote: "pier" }],
 		preserve: ["ink"],
+		constraints: [],
 		omitted: [],
 		output: { width: 512, height: 512, format: "png" },
 		references: Array.from({ length: count }, () => ({
@@ -249,4 +250,62 @@ test("offline alternate requires explicit selection and counts the candidate sep
 	assert.equal(review.status, "proposal");
 	assert.equal(review.request.references.length, 4);
 	assert.deepEqual(fake.calls, [proposal.digest, review.digest]);
+});
+
+test("sealed text is preserved exactly while request and response bytes are bounded", () => {
+	const { task, input } = fixture();
+	input.intent = "長".repeat(2500);
+	input.preserve = ["  beat  ", "a".repeat(4096)];
+	input.sources[0].quote = " pier ";
+	input.sources.push({ ...input.sources[0], span: uuid(), quote: " " });
+	const result = simulate(task, input);
+	assert.equal(result.status, "proposal");
+	assert.deepEqual(result.request.context.sources, input.sources);
+	assert.equal(result.request.context.intent, input.intent);
+	assert.deepEqual(result.request.context.preserve, input.preserve);
+	const response = JSON.stringify({
+		request: result.digest,
+		output: result.output,
+	});
+	const exact = response + " ".repeat(65536 - Buffer.byteLength(response));
+	assert.equal(simulate(task, input, { json: exact }).status, "proposal");
+	assert.equal(simulate(task, input, { json: exact + " " }).status, "blocked");
+	input.sources[0].quote = "長".repeat(22000);
+	assert.deepEqual(simulate(task, input), {
+		status: "blocked",
+		calls: 0,
+		error: "capacity",
+	});
+});
+test("aggregate bytes, dimensions and unsupported output are distinct gates", () => {
+	const { task, input } = fixture(5);
+	input.output.format = "jpeg";
+	assert.deepEqual(simulate(task, input), {
+		status: "blocked",
+		calls: 0,
+		error: "unsupported",
+	});
+	input.output.format = "png";
+	const first = input.references[0];
+	first.bytes = Buffer.from(bytes);
+	first.bytes.writeUInt32BE(2049, 16);
+	first.digest = sha(first.bytes);
+	assert.deepEqual(simulate(task, input), {
+		status: "blocked",
+		calls: 0,
+		error: "bytes",
+	});
+	const padded = Buffer.alloc(1048576);
+	bytes.copy(padded);
+	for (const ref of input.references) {
+		ref.bytes = padded;
+		ref.digest = sha(padded);
+	}
+	assert.deepEqual(simulate(task, input), {
+		status: "blocked",
+		calls: 0,
+		error: "bytes",
+	});
+	input.references.pop();
+	assert.equal(simulate(task, input).status, "proposal");
 });

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { blobs, sha } from "./blobs.ts";
 import { contexts } from "./context.ts";
+import { client } from "./index.ts";
 import { knowledge } from "./knowledge.ts";
 import { manuscripts } from "./manuscript.ts";
 import { offlineHandoff } from "./offline-context.ts";
@@ -18,6 +19,7 @@ import { tideglass } from "./tideglass.ts";
 test("offline sealed context to proposal", async (t) => {
 	const {
 		run,
+		name,
 		s,
 		scopes,
 		root,
@@ -68,6 +70,24 @@ test("offline sealed context to proposal", async (t) => {
 	await t.test(
 		"wrong actor, tenant, project, role, task or evidence cannot call",
 		async () => {
+			const second = { ...s, actor: uuid() };
+			await client.begin(async (tx) => {
+				await tx`set local search_path to ${tx(name)}`;
+				await tx`insert into principal values (${second.actor},'synthetic',${second.actor},'human')`;
+				await tx`insert into tenant_membership values (${s.tenant},${second.actor},'owner')`;
+			});
+			await assert.rejects(
+				run(second, (tx) =>
+					offlineHandoff(tx, second, root, id, plan, selection),
+				),
+				/Unavailable assignment/,
+			);
+			assert.deepEqual(
+				await run(second, (tx) =>
+					primary.execute(tx, second, primary.assignment, fake),
+				),
+				{ status: "blocked", calls: 0, error: "binding" },
+			);
 			for (const patch of [
 				{ actor: uuid() },
 				{ tenant: uuid() },
@@ -170,7 +190,111 @@ test("offline sealed context to proposal", async (t) => {
 			assert.equal(result.output.schema, "vision/1");
 			assert.deepEqual(result.output.candidate, candidate);
 			assert.deepEqual(result.request.references, []);
+			const constraints = result.request.context.constraints;
+			assert.deepEqual(
+				constraints.map((c) => c.kind),
+				["style", "output"],
+			);
+			const cite = (reference: (typeof constraints)[number]["pin"]) =>
+				execute(review, review.assignment, {
+					json: JSON.stringify({
+						request: result.digest,
+						output: {
+							...result.output,
+							findings: [
+								{ severity: "blocker", detail: "Check constraint", reference },
+							],
+						},
+					}),
+				});
+			for (const c of constraints)
+				assert.equal((await cite(c.pin)).status, "proposal");
+			assert.equal(
+				(await cite({ ...constraints[0].pin, event: uuid() })).status,
+				"blocked",
+			);
 			assert.deepEqual(await state(), before);
+		},
+	);
+	await t.test(
+		"a long optional fact remains citable and an omitted image is never evidence",
+		async () => {
+			const context = uuid();
+			await run(s, async (tx) => {
+				const ctx = await contexts(tx, s, root);
+				const queued = await ctx.queue(context, {
+					...independent,
+					budget: 50000,
+					needs: [
+						...independent.needs,
+						shot.needs[0],
+						{ ...shot.needs[1], required: false },
+					],
+				});
+				assert.ok(queued.manifest);
+			});
+			const work = {
+				role: "reviewer",
+				operation: "inspectImage",
+				schema: "vision/1",
+				candidate: { id: uuid(), revision: uuid(), digest: reference.digest },
+			} as const;
+			const review = await run(s, (tx) =>
+				offlineHandoff(tx, s, root, context, work, {
+					...selection,
+					omit: [ref.id],
+				}),
+			);
+			const result = await execute(review);
+			assert.equal(result.status, "proposal");
+			const fact = result.request.context.constraints.find(
+				(c) => c.kind === "fact",
+			);
+			assert.ok(fact);
+			assert.ok(JSON.stringify(fact.value).length > 2048);
+			const cite = (reference: typeof fact.pin) =>
+				execute(review, review.assignment, {
+					json: JSON.stringify({
+						request: result.digest,
+						output: {
+							...result.output,
+							findings: [
+								{ severity: "concern", detail: "Check fact", reference },
+							],
+						},
+					}),
+				});
+			assert.equal((await cite(fact.pin)).status, "proposal");
+			assert.equal(
+				(await cite(result.request.omitted[0].binding.pin)).status,
+				"blocked",
+			);
+			const skipped = await run(s, (tx) =>
+				offlineHandoff(tx, s, root, context, plan, {
+					...selection,
+					omit: [ref.id],
+				}),
+			);
+			const included = await issue(context);
+			await writeFile(
+				join(root, s.tenant, s.project, reference.digest),
+				Buffer.alloc(image.length),
+			);
+			try {
+				assert.deepEqual(await execute(included), {
+					status: "blocked",
+					error: "evidence",
+					calls: 0,
+				});
+				const ok = await execute(skipped);
+				assert.equal(ok.status, "proposal");
+				assert.deepEqual(ok.request.references, []);
+				assert.equal(ok.request.omitted[0].binding.pin.revision, ref.id);
+			} finally {
+				await run(s, async (tx) =>
+					(await blobs(tx, s, root)).put(image, reference.digest, true),
+				);
+			}
 		},
 	);
 	await t.test(
@@ -181,7 +305,11 @@ test("offline sealed context to proposal", async (t) => {
 				join(root, s.tenant, s.project, reference.digest),
 				Buffer.alloc(image.length),
 			);
-			assert.equal((await execute()).status, "blocked");
+			assert.deepEqual(await execute(), {
+				status: "blocked",
+				calls: 0,
+				error: "evidence",
+			});
 			assert.equal(fake.calls.length, count);
 			assert.equal((await execute(unrelated)).status, "proposal");
 			await run(s, async (tx) =>

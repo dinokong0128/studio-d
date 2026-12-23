@@ -51,22 +51,31 @@ export type Assignment = z.infer<typeof assignment>;
 const reference = z.strictObject({
 	pin,
 	entity: id,
-	predicate: label,
+	predicate: z.string(),
 	role: z.enum(["participant", "location", "visual"]),
 	required: z.boolean(),
 	digest: hash,
-	mime: z.literal("image/png"),
-	bytes: z.instanceof(Buffer),
+	mime: z.enum(["image/png", "image/jpeg"]),
+	bytes: z.instanceof(Buffer).optional(),
 });
 const material = z.strictObject({
-	sources: z.array(citation.extend({ quote: label })).min(1),
-	intent: label,
-	preserve: z.array(label),
-	omitted: z.array(label),
+	sources: z.array(citation.extend({ quote: z.string() })).min(1),
+	intent: z.string().min(1),
+	preserve: z.array(z.string()),
+	constraints: z.array(
+		z.strictObject({
+			kind: z.enum(["style", "fact", "output"]),
+			pin,
+			entity: id,
+			predicate: z.string(),
+			value: z.json(),
+		}),
+	),
+	omitted: z.array(z.string()),
 	output: z.strictObject({
 		width: z.int().positive(),
 		height: z.int().positive(),
-		format: z.literal("png"),
+		format: z.enum(["png", "jpeg"]),
 	}),
 	references: z.array(reference),
 	candidateBytes: z.instanceof(Buffer).optional(),
@@ -144,6 +153,7 @@ function prepare(task: Assignment, input: Material) {
 		!route ||
 		selection.account !== "synthetic" ||
 		selection.mask ||
+		input.output.format !== "png" ||
 		width !== height ||
 		![512, 1024].includes(width)
 	)
@@ -159,6 +169,8 @@ function prepare(task: Assignment, input: Material) {
 	)
 		return denied("invalid");
 	const included = refs.filter((r) => !omit.has(r.pin.revision));
+	if (included.some((r) => r.mime !== "image/png"))
+		return denied("unsupported");
 	const reviewing = work.role === "reviewer";
 	if (included.length + Number(reviewing) > route.inputs)
 		return denied("capacity");
@@ -169,14 +181,16 @@ function prepare(task: Assignment, input: Material) {
 			: input.candidateBytes !== undefined
 	)
 		return denied("bytes");
-	if (
-		included.some((r) => !image(r.bytes, r.digest)) ||
-		included.reduce(
-			(n, r) => n + r.bytes.length,
-			input.candidateBytes?.length ?? 0,
-		) > 4194304
-	)
-		return denied("bytes");
+	// Count role bindings, even when two approved roles use identical bytes.
+	const images: Buffer[] = [];
+	let total = input.candidateBytes?.length ?? 0;
+	for (const r of included) {
+		if (!r.bytes || !image(r.bytes, r.digest)) return denied("bytes");
+		total += r.bytes.length;
+		if (total > 4194304) return denied("bytes");
+		images.push(Buffer.from(r.bytes));
+	}
+	if (input.candidateBytes) images.push(Buffer.from(input.candidateBytes));
 	const { references, candidateBytes, ...context } = input;
 	const request = {
 		task,
@@ -199,10 +213,7 @@ function prepare(task: Assignment, input: Material) {
 		status: "ready",
 		request,
 		digest: seal(request),
-		images: [
-			...included.map((r) => Buffer.from(r.bytes)),
-			...(candidateBytes ? [Buffer.from(candidateBytes)] : []),
-		],
+		images,
 	} as const;
 }
 type Prepared = Extract<ReturnType<typeof prepare>, { status: "ready" }>;
@@ -220,7 +231,13 @@ function validate(json: string, { request, digest }: Prepared) {
 		return work.role === "reviewer" &&
 			seal(output.candidate) === seal(work.candidate) &&
 			cites(output.source) &&
-			output.findings.every((f) => supplied(f.reference))
+			output.findings.every(
+				({ reference }) =>
+					supplied(reference) ||
+					request.context.constraints.some(
+						(c) => seal(c.pin) === seal(reference),
+					),
+			)
 			? output
 			: null;
 	}
@@ -301,7 +318,10 @@ export class FakeAdapter {
 							schema: "plan/1",
 							shots: [
 								{
-									intent: request.context.intent,
+									intent:
+										request.context.intent.length <= 2048
+											? request.context.intent
+											: "Follow the supplied shot intent",
 									source,
 									references: request.references.map((r) => r.pin),
 								},
