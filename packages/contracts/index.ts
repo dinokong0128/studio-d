@@ -128,7 +128,12 @@ export const authorCommand = z.strictObject({
 			...content,
 			...instant,
 		}),
-		z.strictObject({ kind: z.literal("edit"), ...chapter, ...content }),
+		z.strictObject({
+			kind: z.literal("edit"),
+			...chapter,
+			...content,
+			correction: z.strictObject({ ...instant, reason: title }).optional(),
+		}),
 		z.strictObject({
 			kind: z.literal("approve"),
 			...chapter,

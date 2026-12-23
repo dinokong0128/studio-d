@@ -52,6 +52,9 @@ export function ChapterEditor({
 		return () => window.removeEventListener("beforeunload", warn);
 	}, [dirty]);
 	const d = sheet?.draft;
+	// After a lost create response the form still owns the proposed day.
+	const [day, setDay] = useState("1");
+	const correcting = !d && newer && Number(day) !== newer.day;
 	const base = newer?.base ?? d?.base;
 	function show(next: AuthorSheet) {
 		setSheet(next);
@@ -145,6 +148,7 @@ export function ChapterEditor({
 					{newer && (
 						<details open>
 							<summary>Newer saved version</summary>
+							<p>Saved story day {newer.day ?? "unknown"}</p>
 							<h3>{newer.title}</h3>
 							<p>{newer.synopsis}</p>
 							<p className="newer">{newer.text}</p>
@@ -165,11 +169,22 @@ export function ChapterEditor({
 							};
 							void submit(
 								base
-									? { kind: "edit", unit: d?.unit ?? fresh, base, ...content }
+									? {
+											kind: "edit",
+											unit: d?.unit ?? fresh,
+											base,
+											...content,
+											correction: correcting
+												? {
+														day: Number(day),
+														reason: String(f.get("dayReason")),
+													}
+												: undefined,
+										}
 									: {
 											kind: "create",
 											unit: fresh,
-											day: Number(f.get("day")),
+											day: Number(day),
 											...content,
 										},
 							);
@@ -201,8 +216,20 @@ export function ChapterEditor({
 									type="number"
 									min={-1000000}
 									max={1000000}
-									defaultValue={1}
+									value={day}
+									onChange={(e) => setDay(e.target.value)}
 									required
+								/>
+							</label>
+						)}
+						{correcting && (
+							<label>
+								Reason for story day correction
+								<input
+									name="dayReason"
+									required
+									pattern=".*\S.*"
+									maxLength={180}
 								/>
 							</label>
 						)}

@@ -88,6 +88,21 @@ test("DIN-90 · author, correct, prepare, recover and continue independently", a
 		() => planning({ ...grant, authorRoot: undefined }, project).edit(first),
 		Denied,
 	);
+	// A rejected correction must also roll back the proposed text and outline.
+	const before = (await sheet(unit)).draft;
+	assert.ok(before);
+	await assert.rejects(
+		edit({
+			kind: "edit",
+			unit,
+			title: "Changed",
+			synopsis: "Changed outline",
+			text: "Changed manuscript",
+			correction: { day: create.day, reason: "Already on this day" },
+		}),
+		PlannerConflict,
+	);
+	assert.deepEqual((await sheet(unit)).draft, before);
 	const target = (await edit({ ...create, unit: uuid(), title: "Harbor" }))
 		.unit;
 	await edit({ kind: "line", unit, line: uuid(), name: "The coast" });

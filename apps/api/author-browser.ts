@@ -107,23 +107,60 @@ test("The chapter editor keeps typed text and never duplicates saved work", asyn
 		},
 	);
 
-	await t.test("a failed reload does not duplicate a new chapter", async () => {
-		const page = await open();
-		await fill(page, "Harbor", "Boats");
-		await lose(page, "sheet", false);
-		await save(page);
-		await page.getByText("Close and reopen this chapter").waitFor();
-		await text(page).fill("Boats return");
-		await save(page);
-		await page.getByText("Newer saved version").waitFor();
-		await save(page);
-		await saved(page).waitFor();
-		const check = await open();
-		await chapter(check, "Harbor").first().waitFor();
-		assert.equal(await chapter(check, "Harbor").count(), 1);
-		await edit(check, "Harbor");
-		assert.equal(await text(check).inputValue(), "Boats return");
-	});
+	await t.test(
+		"a failed reload preserves text and corrected day on one chapter",
+		async () => {
+			const page = await open();
+			await fill(page, "Harbor", "Boats");
+			await lose(page, "sheet", false);
+			await save(page);
+			await page.getByText("Close and reopen this chapter").waitFor();
+			await text(page).fill("Boats return");
+			await page.locator("input[name=day]").fill("7");
+			await save(page);
+			await page.getByText("Newer saved version").waitFor();
+			assert.equal(await page.locator("input[name=day]").inputValue(), "7");
+			const reason = page.getByLabel("Reason for story day correction");
+			await save(page);
+			assert.equal(
+				await reason.evaluate(
+					(el: HTMLInputElement) => el.validity.valueMissing,
+				),
+				true,
+			);
+			await reason.fill("Storm moved");
+			await save(page);
+			await saved(page).waitFor();
+			const check = await open();
+			await chapter(check, "Harbor").first().waitFor();
+			assert.equal(await chapter(check, "Harbor").count(), 1);
+			await edit(check, "Harbor");
+			assert.equal(await text(check).inputValue(), "Boats return");
+			assert.equal(await check.locator("input[name=day]").inputValue(), "7");
+		},
+	);
+
+	await t.test(
+		"a lost create response keeps an unchanged day without a correction",
+		async () => {
+			const page = await open();
+			await fill(page, "Reef", "Wind");
+			await page.locator("input[name=day]").fill("0");
+			await lose(page, "edit", true);
+			await save(page);
+			await page.getByRole("alert").waitFor();
+			await text(page).fill("Wind rises");
+			await save(page);
+			await page.getByText("Newer saved version").waitFor();
+			assert.equal(await page.locator("input[name=dayReason]").count(), 0);
+			await save(page);
+			await saved(page).waitFor();
+			const check = await open();
+			await edit(check, "Reef");
+			assert.equal(await text(check).inputValue(), "Wind rises");
+			assert.equal(await check.locator("input[name=day]").inputValue(), "0");
+		},
+	);
 
 	await t.test("a lost response does not block later storylines", async () => {
 		const page = await open();
