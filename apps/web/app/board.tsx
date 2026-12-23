@@ -12,6 +12,14 @@ function message(error: unknown) {
 	return error instanceof Error ? error.message : "Unable to load board.";
 }
 
+function backupNotice(used: number) {
+	if (used > 1)
+		return "This project is too large to back up. You can keep editing, but new work is not protected. Keep your own copy of new text.";
+	if (used >= 0.7)
+		return `This project uses ${Math.floor(used * 100)}% of the backup size limit. Every save adds to it, and backups stop working at 100%. Stop the app and back up now.`;
+	return "";
+}
+
 export default function Planner({
 	projects,
 }: {
@@ -64,6 +72,24 @@ export default function Planner({
 			document.getElementById(focus)?.scrollIntoView({ block: "start" });
 		}
 	}, [detail, focus]);
+	// Checked apart from the board, on opening a project and after each save.
+	const [saves, setSaves] = useState(0);
+	const [backup, setBackup] = useState("");
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a save changes the size.
+	useEffect(() => {
+		let current = true;
+		if (canEdit)
+			api
+				.backup(q.project)
+				.then(({ used }) => backupNotice(used))
+				.catch(() => "The backup size could not be checked.")
+				.then((text) => {
+					if (current) setBackup(text);
+				});
+		return () => {
+			current = false;
+		};
+	}, [q.project, canEdit, saves]);
 	const b = loading ? undefined : data;
 	async function inspect(row: Plot, target: string) {
 		if (!b) return;
@@ -240,13 +266,17 @@ export default function Planner({
 					</button>
 				)}
 			</header>
+			{canEdit && backup && <p role="alert">{backup}</p>}
 			{editing && (
 				<ChapterEditor
 					key={editing.unit ?? "new"}
 					project={q.project}
 					{...editing}
 					close={() => setEditing(undefined)}
-					refresh={() => change({})}
+					refresh={() => {
+						change({});
+						setSaves((n) => n + 1);
+					}}
 				/>
 			)}
 			<fieldset disabled={busy}>

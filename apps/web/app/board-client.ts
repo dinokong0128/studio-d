@@ -1,6 +1,7 @@
 import {
 	board,
 	authorSheet,
+	backupUse,
 	written,
 	type AuthorCommand,
 	workspace,
@@ -35,6 +36,8 @@ export function boardClient(send: typeof fetch = fetch) {
 	return {
 		sheet: async (project: string, unit?: string) =>
 			authorSheet.parse(await request("sheet", { project, unit })),
+		backup: async (project: string) =>
+			backupUse.parse(await request("backup", { project })),
 		edit: async (cmd: AuthorCommand) =>
 			written.parse(await request("edit", cmd)),
 		read: async (q: Query) => board.parse(await request("read", q)),

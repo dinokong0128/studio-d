@@ -125,6 +125,28 @@ test("The chapter editor keeps typed text and never duplicates saved work", asyn
 		assert.equal(await text(check).inputValue(), "Boats return");
 	});
 
+	await t.test("the author is warned before backups stop", async () => {
+		const page = await open();
+		const alert = page.locator("main").getByRole("alert");
+		await chapter(page, "Tide").waitFor();
+		assert.equal(await alert.count(), 0);
+		// Stand in for a large project. The size itself is tested in author.test.ts.
+		let used = 0.745;
+		await page.route("**/planner", (route) =>
+			route.request().postDataJSON().action === "backup"
+				? route.fulfill({ json: { used } })
+				: route.continue(),
+		);
+		await page.reload();
+		await alert.getByText("uses 74% of the backup size limit").waitFor();
+		used = 1.01;
+		await edit(page, "Tide");
+		await text(page).fill("One save too many");
+		await save(page);
+		await saved(page).waitFor();
+		await page.getByText("too large to back up").waitFor();
+	});
+
 	await t.test("a lost response does not block later storylines", async () => {
 		const page = await open();
 		await edit(page, "Tide");

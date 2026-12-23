@@ -27,3 +27,4 @@ export { knowledge } from "./knowledge.ts";
 export { contexts, shotRequirements, type Shot } from "./context.ts";
 export { importFile, locate, parseText } from "./imports.ts";
 export { seal, sha } from "./blobs.ts";
+export { archiveLimit, archiveSize } from "./portable.ts";

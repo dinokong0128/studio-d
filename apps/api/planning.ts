@@ -1,6 +1,8 @@
 import { author } from "./author.ts";
 import type { AuthorCommand } from "@studio/contracts";
 import {
+	archiveLimit,
+	archiveSize,
 	client,
 	authorize,
 	planner,
@@ -63,6 +65,12 @@ export function planning(g: Grant, project: string) {
 			return run(false, async (tx) =>
 				(await author(tx, scope, c, root, false)).read(unit),
 			);
+		},
+		backup() {
+			if (g.source !== "local" || !g.authorRoot) throw new Denied();
+			return run(false, async (tx) => ({
+				used: (await archiveSize(tx, scope)) / archiveLimit,
+			}));
 		},
 		edit(input: AuthorCommand) {
 			const root = g.authorRoot;

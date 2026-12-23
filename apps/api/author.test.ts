@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { client, manuscripts, PlannerConflict } from "@studio/infrastructure";
+import {
+	archiveLimit,
+	client,
+	manuscripts,
+	PlannerConflict,
+} from "@studio/infrastructure";
 import {
 	createProject,
 	backupProject,
@@ -173,8 +178,15 @@ test("DIN-90 · author, correct, prepare, recover and continue independently", a
 	await edit({ kind: "work", unit, state: "completed", reason: "Reviewed" });
 	const backup = join(temp, "backup"),
 		copy = join(temp, "copy");
+	const { used } = await p.backup();
 	const digest = await backupProject(root, backup);
 	const bytes = await readFile(backup);
+	const share = bytes.length / archiveLimit;
+	assert.ok(Math.abs(used - share) < share * 0.02, `${used} for ${share}`);
+	assert.throws(
+		() => planning({ ...grant, source: "stdio" }, project).backup(),
+		Denied,
+	);
 	await writeFile(backup, Buffer.concat([bytes, Buffer.from("!")]));
 	await assert.rejects(
 		createProject(copy, { file: backup, digest }),

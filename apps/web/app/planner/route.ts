@@ -9,7 +9,7 @@ export async function POST(request: Request) {
 	)
 		return deny();
 	const { action, payload } = await request.json();
-	if (!["read", "unit", "move", "sheet", "edit"].includes(action))
+	if (!["read", "unit", "move", "sheet", "edit", "backup"].includes(action))
 		return deny();
 	const session = sessions().find((x) => x.project === payload?.project);
 	if (!session) return deny();

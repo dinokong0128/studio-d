@@ -183,6 +183,9 @@ export const sheetQuery = z.strictObject({
 	project: id,
 	unit: id.optional(),
 });
+export const backupQuery = z.strictObject({ project: id });
+// Share of the backup size limit in use. Backups are refused above one.
+export const backupUse = z.object({ used: z.number().nonnegative() });
 export const authorSheet = z.object({
 	units: z.array(z.object({ id, title, required: z.boolean() })),
 	lines: z.array(z.object({ id, name: title, member: z.boolean() })),

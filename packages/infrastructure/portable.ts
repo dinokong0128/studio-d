@@ -76,17 +76,19 @@ async function present(tx: TransactionSql) {
 // Keep PostgreSQL's exact bigint and microsecond values. Recompute generated columns on load.
 const structural = new Set(["unit_time", "storyline_member", "unit_link"]);
 const additions = ["version", "active", "changed_by", "reason"];
+function encoded(tx: TransactionSql, table: Table, legacy = false) {
+	// Keep pre-F1c studio-d/1 history byte-identical when there is no receipt.
+	return legacy && structural.has(table)
+		? tx`to_jsonb(r)-'version'-'active'-'changed_by'-'reason'`
+		: table === "order_change"
+			? tx`case when r.command_id is null then to_jsonb(r)-'command_id'-'command_body' else to_jsonb(r) end`
+			: tx`to_jsonb(r)`;
+}
 async function records(tx: TransactionSql, legacy = false) {
 	await tx`set local time zone 'UTC'`;
 	const result = {} as Record<Table, string[]>;
 	for (const table of await present(tx)) {
-		// Keep pre-F1c studio-d/1 history byte-identical when there is no receipt.
-		const record =
-			legacy && structural.has(table)
-				? tx`to_jsonb(r)-'version'-'active'-'changed_by'-'reason'`
-				: table === "order_change"
-					? tx`case when r.command_id is null then to_jsonb(r)-'command_id'-'command_body' else to_jsonb(r) end`
-					: tx`to_jsonb(r)`;
+		const record = encoded(tx, table, legacy);
 		const rows =
 			await tx`select (${record})::text as data from ${tx(table)} r order by (${record})::text collate "C"`;
 		result[table] = rows.map((x) => x.data);
@@ -193,7 +195,22 @@ function summarize(graph: Record<Table, string[]>) {
 	);
 }
 
+export const archiveLimit = 32 * 1024 * 1024;
 export class ArchiveLimit extends Error {}
+// Close to the exact archive size, without reading files or building the archive.
+export async function archiveSize(tx: TransactionSql, s: Scope) {
+	await authorize(tx, s);
+	let total = 0;
+	for (const table of await present(tx)) {
+		const [row] =
+			await tx`select coalesce(sum(octet_length(to_json((${encoded(tx, table)})::text)::text)+1),0)::float8 size from ${tx(table)} r`;
+		// Each table also has an inventory line of about 150 bytes.
+		total += row.size + 150;
+	}
+	const [files] =
+		await tx`select coalesce(sum(4*ceil(size/3.0)+110),0)::float8 size from stored_blob`;
+	return total + files.size;
+}
 export async function exportProject(
 	tx: TransactionSql,
 	s: Scope,
@@ -218,7 +235,7 @@ export async function exportProject(
 		files: await verify(tx, s, root),
 	});
 	const archive = Buffer.from(canonical(data));
-	if (archive.length > 32 * 1024 * 1024)
+	if (archive.length > archiveLimit)
 		throw new ArchiveLimit("Local archive limit");
 	return { archive, digest: sha(archive) };
 }
@@ -278,7 +295,7 @@ async function loadArchive(
 	trustedDigest: string,
 	recovering = false,
 ) {
-	if (archive.length > 32 * 1024 * 1024 || sha(archive) !== trustedDigest)
+	if (archive.length > archiveLimit || sha(archive) !== trustedDigest)
 		throw Error("Untrusted archive");
 	const data = packet.parse(JSON.parse(archive.toString("utf8")));
 	if (

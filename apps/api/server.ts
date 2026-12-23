@@ -13,6 +13,8 @@ import {
 	authorCommand,
 	sheetQuery,
 	authorSheet,
+	backupQuery,
+	backupUse,
 	written,
 	board,
 	query,
@@ -79,6 +81,11 @@ export async function server(
 				access(req.headers.authorization, req.body.project).sheet(
 					req.body.unit,
 				),
+		);
+		app.post(
+			"/planner/backup",
+			{ schema: { body: backupQuery, response: { 200: backupUse } } },
+			(req) => access(req.headers.authorization, req.body.project).backup(),
 		);
 		app.post(
 			"/planner/edit",
