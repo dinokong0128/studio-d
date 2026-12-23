@@ -47,9 +47,11 @@ docker compose up -d --wait
 pnpm migrate
 pnpm check
 bash scripts/smoke.sh
+pnpm exec playwright install --only-shell chromium
+pnpm test:browser
 ```
 
-The check runs TypeScript, Biome, integration tests and builds. Smoke starts built services on the default ports and stops them on exit; free these ports first.
+The check runs TypeScript, Biome, integration tests and builds. Smoke starts built services on the default ports and stops them on exit; free these ports first. The browser test drives the built chapter editor in Chromium on the same ports.
 
 ## Reproducible synthetic demonstration
 
