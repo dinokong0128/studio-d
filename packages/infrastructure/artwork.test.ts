@@ -126,6 +126,16 @@ test("synthetic durable artwork", async (t) => {
 		async (f) => {
 			await f.approve(100, 1);
 			await f.drain();
+			assert.equal(f.calls.length, 1);
+			const original = (await f.read()).state.steps[0];
+			const base = original.attempts[0];
+			await f.act({
+				kind: "correct",
+				context: original.context,
+				candidate: base.candidate?.id,
+				findings: seal(base.qa),
+			});
+			await f.drain();
 			const r = await f.read(),
 				x = r.state.steps[0];
 			assert.equal(x.status, "review");

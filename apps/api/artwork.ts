@@ -1,3 +1,4 @@
+import { seal } from "@studio/infrastructure";
 import Fastify from "fastify";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -47,6 +48,8 @@ export function artworkGateway(
 			source: r.state.source,
 			archive: r.state.archive,
 			budget: r.budget,
+			grant: r.state.grant,
+			grantKey: r.state.grantKey,
 			steps: r.state.steps.map((x) => ({
 				context: x.context,
 				proposal: x.proposal,
@@ -60,6 +63,9 @@ export function artworkGateway(
 					id: a.id,
 					held: a.held,
 					actual: a.actual,
+					accounted: a.accounted,
+					grantKey: a.grantKey,
+					findings: a.qa ? seal(a.qa) : undefined,
 					status: a.status,
 					candidate: a.candidate,
 					qa: a.qa,

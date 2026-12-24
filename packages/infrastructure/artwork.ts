@@ -40,7 +40,7 @@ const grant = z.strictObject({
 	currency: z.literal("SIM"),
 	cap: z.int().positive().max(10000),
 	attempts: z.int().min(1).max(5),
-	corrections: z.int().min(0).max(2),
+	corrections: z.int().min(0).max(1),
 	expires: z.int().positive(),
 });
 const choice = z.union([
@@ -53,6 +53,20 @@ const choice = z.union([
 	}),
 ]);
 const command = z.discriminatedUnion("kind", [
+	z.strictObject({
+		kind: z.literal("correct"),
+		context: id,
+		candidate: id,
+		findings: z.string().regex(/^[0-9a-f]{64}$/),
+	}),
+	z.strictObject({
+		kind: z.literal("reconcile"),
+		context: id,
+		attempt: id,
+		decision: z.literal("chargeMaximum"),
+		reason: z.string().trim().min(1).max(512),
+	}),
+	z.strictObject({ kind: z.literal("recheck"), context: id, attempt: id }),
 	z.strictObject({ kind: z.literal("scope"), steps: plan }),
 	z.strictObject({ kind: z.literal("grant"), grant }),
 	z.strictObject({
@@ -69,10 +83,14 @@ type Attempt = {
 	held: number;
 	actual?: number;
 	receipt?: string;
+	interrupted?: boolean;
+	accounted?: number;
+	grantKey?: string;
 	status:
 		| "admitted"
 		| "unknown"
 		| "refused"
+		| "closed"
 		| "rejected"
 		| "quarantined"
 		| "stored"
@@ -115,6 +133,7 @@ type State = {
 	source?: { revision: string; event: string; hash: string; spans: string[] };
 	package?: unknown;
 	grant?: z.infer<typeof grant>;
+	grantKey?: string;
 	archive?: string;
 };
 type Art = Run<State>;
@@ -167,8 +186,8 @@ function total(state: State) {
 	const all = state.steps.flatMap((x) => x.attempts);
 	return {
 		held: all.reduce((n, x) => n + x.held, 0),
-		spent: all.reduce((n, x) => n + (x.actual ?? 0), 0),
-		frozen: all.some((x) => (x.actual ?? 0) > 10),
+		spent: all.reduce((n, x) => n + (x.actual ?? x.accounted ?? 0), 0),
+		frozen: all.some((x) => (x.actual ?? x.accounted ?? 0) > 10),
 	};
 }
 const last = (step: Step) => step.attempts.at(-1);
@@ -353,7 +372,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 	) {
 		const input = command.parse(raw);
 		const validation =
-			input.kind === "select" || input.kind === "archive"
+			input.kind === "correct" ||
+			input.kind === "recheck" ||
+			input.kind === "select" ||
+			input.kind === "archive"
 				? await transaction(false, async (tx) => {
 						if (
 							(await tx`select from artwork_receipt where command=${key}`)
@@ -362,13 +384,15 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							return;
 						const r = await load(tx, run);
 						const contexts =
-							input.kind === "select"
-								? input.choices
-										.filter((x) => "candidate" in x)
-										.map((x) => x.context)
-								: r.state.steps
-										.filter((x) => x.status === "selected")
-										.map((x) => x.context);
+							input.kind === "correct" || input.kind === "recheck"
+								? [input.context]
+								: input.kind === "select"
+									? input.choices
+											.filter((x) => "candidate" in x)
+											.map((x) => x.context)
+									: r.state.steps
+											.filter((x) => x.status === "selected")
+											.map((x) => x.context);
 						for (const c of contexts) {
 							const x = find(r, c);
 							requireThat(
@@ -387,15 +411,34 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				(!validation || validation.epoch === (await clock(tx)).epoch) &&
 					version === r.version &&
 					s.control !== "completed" &&
-					s.control !== "cancelled",
+					(s.control !== "cancelled" || input.kind === "reconcile"),
 			);
 			const { now } = await clock(tx);
-			if (input.kind === "pause" || input.kind === "cancel") {
+			if (input.kind === "reconcile") {
+				// Only a conservative close is supported without independently verified
+				// provider evidence. Never fabricate a receipt, refund or retry right.
+				const x = find(r, input.context),
+					a = last(x);
+				requireThat(
+					x.status === "unknown" &&
+						a?.id === input.attempt &&
+						a.status === "unknown" &&
+						a.held > 0,
+				);
+				a.accounted = a.held;
+				a.held = 0;
+				a.status = "closed";
+				block(x, "charged maximum; no resend");
+			} else if (input.kind === "pause" || input.kind === "cancel") {
 				s.control = input.kind === "pause" ? "paused" : "cancelled";
 				for (const x of s.steps) {
 					if (x.status === "admitted") {
 						const a = last(x);
 						requireThat(a);
+						if (input.kind === "pause") {
+							a.interrupted = true;
+							continue;
+						}
 						a.status = "unknown";
 						x.status = "unknown";
 						x.reason =
@@ -408,6 +451,12 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			} else if (input.kind === "resume") {
 				requireThat(s.control === "paused");
 				s.control = "active";
+				for (const x of s.steps)
+					if (x.status === "stored") {
+						const a = last(x);
+						requireThat(a);
+						await queueReview(tx, r, x, a);
+					}
 				if (!s.plan)
 					await send(tx, {
 						project,
@@ -436,11 +485,17 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					});
 				} else if (input.kind === "grant") {
 					const g = input.grant;
+					// An owner-approved successor explicitly covers the cumulative scope.
+					// Never replenish spend, holds, attempt counts or correction allowances.
+					const budget = total(s);
 					requireThat(
-						!s.grant &&
-							s.plan === g.plan &&
+						s.plan === g.plan &&
 							g.expires > now &&
-							new Set(g.contexts).size === g.contexts.length,
+							new Set(g.contexts).size === g.contexts.length &&
+							!budget.frozen &&
+							g.cap >= budget.spent + budget.held &&
+							(!s.grant ||
+								s.grant.contexts.every((c) => g.contexts.includes(c))),
 					);
 					for (const c of g.contexts) {
 						const x = find(r, c);
@@ -448,9 +503,59 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							x.proposal && x.requires.every((k) => g.contexts.includes(k)),
 							"Incomplete scope",
 						);
-						x.status = "waiting";
+						requireThat(x.status !== "claimed" && x.status !== "admitted");
+						// An already accepted effect, refusal or ambiguous attempt is never
+						// reopened by a grant. Retry only unsent work or confirmed rejection.
+						const previous = last(x);
+						if (
+							x.status === "planned" ||
+							(x.status === "blocked" &&
+								(!previous ||
+									previous.status === "rejected" ||
+									(previous.status === "verified" && x.corrections > 0)) &&
+								x.attempts.length < g.attempts &&
+								x.corrections <= g.corrections)
+						) {
+							x.status = "waiting";
+							delete x.reason;
+						}
 					}
 					s.grant = g;
+					s.grantKey = key;
+				} else if (input.kind === "correct") {
+					const x = find(r, input.context),
+						base = last(x);
+					requireThat(
+						x.status === "review" &&
+							base?.status === "verified" &&
+							base.candidate?.id === input.candidate &&
+							base.qa?.findings.length &&
+							seal(base.qa) === input.findings &&
+							authorized(r, x, now) &&
+							s.grant &&
+							x.corrections === 0 &&
+							s.grant.corrections === 1 &&
+							x.attempts.length < s.grant.attempts,
+					);
+					verifyBytes(base);
+					x.corrections = 1;
+					await dispatch(tx, r, x);
+				} else if (input.kind === "recheck") {
+					const x = find(r, input.context),
+						a = last(x);
+					requireThat(
+						x.status === "blocked" &&
+							a?.id === input.attempt &&
+							a.status === "quarantined" &&
+							a.receipt &&
+							a.candidate &&
+							authorized(r, x, now),
+					);
+					verifyBytes(a);
+					a.status = "stored";
+					x.status = "stored";
+					delete x.reason;
+					await queueReview(tx, r, x, a);
 				} else if (input.kind === "select") {
 					requireThat(s.grant);
 					for (const c of input.choices) {
@@ -463,12 +568,9 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						else {
 							const a = x.attempts.find((a) => a.candidate?.id === c.candidate);
 							requireThat(
-								// A later correction can exhaust its budget or retries. Its
-								// failure does not revoke earlier, independently reviewed bytes.
+								// A failed correction does not revoke an earlier verified candidate.
 								(x.status === "review" ||
-									(x.status === "blocked" &&
-										x.corrections > 0 &&
-										(x.reason === "limit" || x.reason === "exhausted"))) &&
+									(x.status === "blocked" && x.corrections > 0)) &&
 									a?.status === "verified" &&
 									a.qa &&
 									a.candidate?.digest === c.digest,
@@ -501,7 +603,11 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						verifyBytes(a);
 						if (lab.fault?.(x.context, 0) === "archive")
 							throw Error("Archive unavailable");
-						return { choice: x.selected, bytes: a.bytes };
+						return {
+							choice: x.selected,
+							attempt: a.id,
+							candidate: a.candidate,
+						};
 					});
 					s.package = ordered;
 					s.archive = seal(ordered);
@@ -552,11 +658,22 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			return { p, epoch, children: await verifyChildren(tx, r, x) };
 		});
 	}
+	async function queueReview(tx: Tx, r: Art, x: Step, a: Attempt) {
+		await send(tx, {
+			project,
+			run: r.id,
+			step: x.context,
+			version: 1,
+			generation: x.generation,
+			correlation: a.id,
+		});
+	}
 	async function finish(run: string, context: string, delivery?: Ticket) {
 		const snapshot = await transaction(false, async (tx) => {
 			const r = await load(tx, run),
 				x = find(r, context),
 				a = last(x);
+			if (r.state.control === "paused") return;
 			if (!a || x.status !== "stored" || a.status !== "stored" || !a.candidate)
 				return;
 			if (
@@ -584,6 +701,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			const r = await load(tx, run),
 				x = find(r, context),
 				a = last(x);
+			if (r.state.control === "paused") return;
 			if (!a || x.status !== "stored" || a.id !== snapshot.attempt) return;
 			const { epoch, now } = await clock(tx);
 			requireThat(epoch === snapshot.epoch, "Refresh review");
@@ -594,20 +712,11 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				a.status = "verified";
 				a.qa = snapshot.qa;
 				x.status = "review";
-				const g = r.state.grant;
-				if (
-					a.qa.findings.length &&
-					g &&
-					x.corrections < g.corrections &&
-					x.attempts.length < g.attempts
-				) {
-					x.corrections++;
-					await dispatch(tx, r, x);
-				}
 			}
+			const { bytes, ...evidence } = a;
 			await save(tx, r, a.id, "review", {
 				context,
-				attempt: a,
+				attempt: evidence,
 				status: x.status,
 			});
 		});
@@ -668,7 +777,13 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				return;
 			}
 			const budget = total(r.state);
-			if (!g || !children || !authorized(r, x, time.now)) block(x, "authority");
+			if (
+				!g ||
+				x.corrections > g.corrections ||
+				!children ||
+				!authorized(r, x, time.now)
+			)
+				block(x, "authority");
 			else if (p.status !== "ready" || !exact(r, x, p))
 				block(x, p.status === "blocked" ? p.error : "stale");
 			else if (
@@ -690,6 +805,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				const payload = seal([p.prepared.digest, intent]);
 				const a: Attempt = {
 					id: attempt,
+					grantKey: r.state.grantKey,
 					payload,
 					intent,
 					held: 10,
@@ -776,6 +892,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					verifyBytes(a);
 				}
 				if (
+					a.interrupted ||
 					time.epoch !== outcome.epoch ||
 					!exact(r, x, outcome.p) ||
 					!outcome.children ||
@@ -794,14 +911,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				} else {
 					a.status = "stored";
 					x.status = "stored";
-					await send(tx, {
-						project,
-						run,
-						step: context,
-						version: 1,
-						generation,
-						correlation: attempt,
-					});
+					await queueReview(tx, r, x, a);
 				}
 			}
 			await save(tx, r, attempt, "outcome", {

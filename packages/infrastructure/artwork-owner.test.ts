@@ -70,6 +70,14 @@ test("owner recovery without a new run or grant", async (t) => {
 				a = r.state.steps[0].attempts[0];
 			assert.equal(r.budget.spent, 7);
 			assert.ok(a.qa?.findings.length && a.candidate);
+			await f.act({
+				kind: "correct",
+				context,
+				candidate: a.candidate.id,
+				findings: seal(a.qa),
+			});
+			await f.next();
+			assert.equal((await f.read()).state.steps[0].reason, "limit");
 			const choice = {
 				context,
 				candidate: a.candidate.id,
