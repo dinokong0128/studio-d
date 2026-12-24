@@ -96,7 +96,7 @@ type Attempt = {
 		| "stored"
 		| "verified";
 	candidate?: Candidate;
-	bytes?: string;
+
 	qa?: ReturnType<typeof review>;
 };
 type Step = Intent & {
@@ -147,6 +147,7 @@ type Fault =
 	| "storage"
 	| "archive";
 export type Laboratory = {
+	largeImage?: boolean;
 	fault?: (id: string, n: number) => Fault | undefined;
 	checkpoint?: (
 		phase:
@@ -202,9 +203,23 @@ function block(step: Step, reason: string) {
 	step.status = "blocked";
 	step.reason = reason;
 }
-function verifyBytes(a: Attempt) {
-	requireThat(a.bytes && a.candidate, "Missing bytes");
-	const bytes = Buffer.from(a.bytes, "base64");
+// The immutable outcome is the only copy of the PNG. All later
+// checkpoints (including the archive) refer to its exact identity.
+async function verifyBytes(tx: Tx, r: Art, a: Attempt) {
+	requireThat(a.candidate, "Missing candidate");
+	const rows = await tx`select evidence->'attempt' as saved from artwork_history
+ where run=${r.id} and kind='outcome' and cause=${a.id}`;
+	const saved = rows[0]?.saved;
+	requireThat(
+		rows.length === 1 &&
+			saved?.id === a.id &&
+			saved.payload === a.payload &&
+			saved.candidate &&
+			seal(saved.candidate) === seal(a.candidate) &&
+			typeof saved.bytes === "string",
+		"Missing bytes",
+	);
+	const bytes = Buffer.from(saved.bytes, "base64");
 	requireThat(sha(bytes) === a.candidate.digest, "Corrupt candidate");
 	return bytes;
 }
@@ -260,9 +275,27 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				...r,
 				budget: total(r.state),
 				history: Array.from(
-					await tx`select * from artwork_history where run=${run} order by version`,
+					await tx`select id,actor_id,run,version,cause,kind,occurred_at,
+ (evidence #- '{attempt,bytes}') - 'bytes' as evidence
+ from artwork_history where run=${run} order by version`,
 				),
 			};
+		});
+	}
+	async function candidateBytes(
+		run: string,
+		context: string,
+		candidate: string,
+	) {
+		return transaction(false, async (tx) => {
+			const r = await load(tx, run),
+				x = find(r, context);
+			const a = x.attempts.find(
+				(item) =>
+					item.candidate?.id === candidate && item.status === "verified",
+			);
+			requireThat(a, "Unavailable candidate");
+			return verifyBytes(tx, r, a);
 		});
 	}
 	async function dispatch(tx: Tx, r: Art, x: Step, delay = 0) {
@@ -539,7 +572,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							s.grant.corrections === 1 &&
 							x.attempts.length < s.grant.attempts,
 					);
-					verifyBytes(base);
+					await verifyBytes(tx, r, base);
 					x.corrections = 1;
 					x.correction = {
 						key,
@@ -558,7 +591,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							a.candidate &&
 							authorized(r, x, now),
 					);
-					verifyBytes(a);
+					await verifyBytes(tx, r, a);
 					a.status = "stored";
 					x.status = "stored";
 					delete x.reason;
@@ -582,7 +615,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 									a.qa &&
 									a.candidate?.digest === c.digest,
 							);
-							verifyBytes(a);
+							await verifyBytes(tx, r, a);
 							requireThat(
 								c.waiver === (a.qa.findings.length ? seal(a.qa) : undefined),
 								"Exact waiver required",
@@ -598,8 +631,12 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							s.steps.some((x) => x.status === "selected") &&
 							s.steps.every((x) => x.selected),
 					);
-					const ordered = s.steps.map((x) => {
-						if (x.status === "excluded") return x.selected;
+					const ordered = [];
+					for (const x of s.steps) {
+						if (x.status === "excluded") {
+							ordered.push(x.selected);
+							continue;
+						}
 						const a = x.attempts.find(
 							(a) =>
 								x.selected &&
@@ -607,15 +644,15 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 								a.candidate?.id === x.selected.candidate,
 						);
 						requireThat(a);
-						verifyBytes(a);
+						await verifyBytes(tx, r, a);
 						if (lab.fault?.(x.context, 0) === "archive")
 							throw Error("Archive unavailable");
-						return {
+						ordered.push({
 							choice: x.selected,
 							attempt: a.id,
 							candidate: a.candidate,
-						};
-					});
+						});
+					}
 					s.package = ordered;
 					s.archive = seal(ordered);
 					s.control = "completed";
@@ -647,7 +684,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			);
 			if (a?.status !== "verified" || a.candidate?.digest !== choice.digest)
 				return false;
-			verifyBytes(a);
+			await verifyBytes(tx, r, a);
 			if (
 				!exact(r, child, await preview(tx, session, child, key, a.id)) ||
 				!(await verifyChildren(tx, r, child, seen))
@@ -705,7 +742,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					? review(
 							p,
 							a.candidate,
-							verifyBytes(a),
+							await verifyBytes(tx, r, a),
 							lab.fault?.(context, x.attempts.length) === "defect",
 						)
 					: null;
@@ -729,10 +766,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				a.qa = snapshot.qa;
 				x.status = "review";
 			}
-			const { bytes, ...evidence } = a;
+
 			await save(tx, r, a.id, "review", {
 				context,
-				attempt: evidence,
+				attempt: a,
 				status: x.status,
 			});
 		});
@@ -873,7 +910,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 								preserve: p.input.preserve,
 							}
 						: null;
-					if (base) verifyBytes(base);
+					if (base) await verifyBytes(tx, r, base);
 					const intent = seal([g.plan, x.context, correction]);
 					const payload = seal([p.prepared.digest, intent]);
 					const a: Attempt = {
@@ -926,7 +963,11 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			if (accepted) await lab.checkpoint?.("accepted", context);
 			const bytes =
 				accepted && fault !== "lost"
-					? sample(prepared.request.context.output.width, payload)
+					? sample(
+							prepared.request.context.output.width,
+							payload,
+							lab.largeImage,
+						)
 					: null;
 			// Persist the known outcome before doing fresh I/O. Only the
 			// separately fenced review may promote it after exact re-resolution.
@@ -961,9 +1002,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					a.actual = accepted ? (fault === "overrun" ? 12 : 7) : 0;
 					a.held = 0;
 					if (bytes) {
-						a.bytes = bytes.toString("base64");
 						a.candidate = { id: uuid(), revision: uuid(), digest: sha(bytes) };
-						verifyBytes(a);
 					}
 					if (bytes && (a.interrupted || !authorized(r, x, time.now))) {
 						a.status = "quarantined";
@@ -986,9 +1025,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				}
 				await save(tx, r, attempt, "outcome", {
 					context,
-					attempt: a,
+					attempt: bytes ? { ...a, bytes: bytes.toString("base64") } : a,
 					status: x.status,
 				});
+				if (bytes) await verifyBytes(tx, r, a);
 			});
 			await lab.checkpoint?.("commit", context);
 			if (fault !== "storage") await finish(run, context);
@@ -1085,6 +1125,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 	return {
 		start,
 		inspect,
+		candidateBytes,
 		control,
 		next,
 		recover,

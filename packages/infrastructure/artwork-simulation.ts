@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
 import { sha, seal } from "./blobs.ts";
 import { contexts } from "./context.ts";
@@ -16,7 +17,7 @@ function chunk(kind: string, data: Buffer) {
 	const body = Buffer.concat([Buffer.from(kind), data]);
 	return Buffer.concat([word(data.length), body, word(crc32(body))]);
 }
-export function sample(size: number, digest: string) {
+export function sample(size: number, digest: string, large = false) {
 	const line = Buffer.concat([
 		Buffer.of(0),
 		Buffer.alloc(3 * size, Buffer.from(digest.slice(0, 6), "hex")),
@@ -27,6 +28,8 @@ export function sample(size: number, digest: string) {
 			"IHDR",
 			Buffer.concat([word(size), word(size), Buffer.of(8, 2, 0, 0, 0)]),
 		),
+		// Incompressible ancillary data only for the backup scale probe.
+		...(large ? [chunk("stUd", randomBytes(900000))] : []),
 		chunk("IDAT", deflateSync(Buffer.concat(Array(size).fill(line)))),
 		chunk("IEND", Buffer.alloc(0)),
 	]);

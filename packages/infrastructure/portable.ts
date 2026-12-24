@@ -371,6 +371,24 @@ async function loadArchive(
 					await insert(table, [line]);
 				continue;
 			}
+			if (table === "artwork_history") {
+				// Keep PNG-bearing JSON batches small under the normal statement
+				// timeout. All batches still share this restore transaction.
+				let batch: string[] = [];
+				let size = 0;
+				for (const line of graph[table]) {
+					const bytes = Buffer.byteLength(line);
+					if (size + bytes > 2 * 1024 * 1024) {
+						await insert(table, batch);
+						batch = [];
+						size = 0;
+					}
+					batch.push(line);
+					size += bytes;
+				}
+				await insert(table, batch);
+				continue;
+			}
 			if (table !== "revision") {
 				await insert(table, graph[table]);
 				continue;

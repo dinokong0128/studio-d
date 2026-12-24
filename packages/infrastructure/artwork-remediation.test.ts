@@ -111,6 +111,14 @@ test("owner-directed recovery", async (t) => {
 					findings: seal(a.qa),
 				}),
 			);
+			await assert.rejects(
+				f.act({
+					kind: "correct",
+					context: f.a,
+					candidate: a.candidate.id,
+					findings: seal({}),
+				}),
+			);
 			await f.repair();
 			await f.drain();
 			assert.equal(f.calls.length, 2);
@@ -301,13 +309,12 @@ test("owner-directed recovery", async (t) => {
 		},
 	);
 	let bump: () => Promise<unknown>;
-	let changed = false;
+	let reviews = 0;
 	await scenario(
 		"review retries unrelated epoch change without quarantining paid bytes",
 		{
 			async checkpoint(p) {
-				if (p === "reviewed" && !changed) {
-					changed = true;
+				if (p === "reviewed" && ++reviews === 1) {
 					await bump();
 				}
 			},
@@ -319,7 +326,7 @@ test("owner-directed recovery", async (t) => {
 				});
 			await f.grant();
 			await f.drain();
-			assert.ok(changed);
+			assert.equal(reviews, 2);
 			assert.equal((await f.one()).status, "review");
 			assert.equal(f.calls.length, 1);
 		},
