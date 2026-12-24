@@ -182,6 +182,8 @@ test("owner-directed recovery", async (t) => {
 		async (f) => {
 			await f.grant([f.a], 10);
 			await f.drain();
+			await assert.rejects(f.grant([f.b], 100));
+			await assert.rejects(f.grant([f.a], 6));
 			await f.grant([f.a, f.b], 10);
 			await f.drain();
 			assert.equal(f.calls.length, 1);
@@ -211,27 +213,37 @@ test("owner-directed recovery", async (t) => {
 		},
 	);
 	let pause: () => Promise<unknown>;
-	await scenario(
-		"paused paid result is recoverable without resending",
-		{
-			async checkpoint(p) {
-				if (p === "accepted") await pause();
+	for (const early of [false, true]) {
+		await scenario(
+			`paused paid result is recoverable when resumed ${early ? "before" : "after"} receipt`,
+			{
+				async checkpoint(p) {
+					if (p === "accepted") await pause();
+				},
 			},
-		},
-		async (f) => {
-			pause = () => f.act({ kind: "pause" });
-			await f.grant();
-			await f.drain();
-			await f.act({ kind: "resume" });
-			await f.drain();
-			const a = (await f.one()).attempts[0];
-			assert.equal(a.status, "quarantined");
-			await f.act({ kind: "recheck", context: f.a, attempt: a.id });
-			await f.drain();
-			assert.equal((await f.one()).status, "review");
-			assert.equal(f.calls.length, 1);
-		},
-	);
+			async (f) => {
+				pause = async () => {
+					await f.act({ kind: "pause" });
+					if (early) await f.act({ kind: "resume" });
+				};
+				await f.grant();
+				await f.drain();
+				if (!early) await f.act({ kind: "resume" });
+				await f.drain();
+				const a = (await f.one()).attempts[0];
+				assert.equal(a.status, "quarantined");
+				assert.ok(a.candidate);
+				await assert.rejects(f.candidateBytes(f.key, f.a, a.candidate.id));
+				await assert.rejects(
+					f.act({ kind: "recheck", context: f.a, attempt: uuid() }),
+				);
+				await f.act({ kind: "recheck", context: f.a, attempt: a.id });
+				await f.drain();
+				assert.equal((await f.one()).status, "review");
+				assert.equal(f.calls.length, 1);
+			},
+		);
+	}
 	await scenario(
 		"pause after storage never destroys review work",
 		{ fault: () => "storage" },
