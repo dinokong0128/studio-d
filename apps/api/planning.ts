@@ -1,6 +1,8 @@
 import { author } from "./author.ts";
 import type { AuthorCommand } from "@studio/contracts";
 import {
+	archiveLimit,
+	archiveSize,
 	client,
 	authorize,
 	planner,
@@ -63,6 +65,23 @@ export function planning(g: Grant, project: string) {
 			return run(false, async (tx) =>
 				(await author(tx, scope, c, root, false)).read(unit),
 			);
+		},
+		backup() {
+			if (g.source !== "local" || !g.authorRoot) throw new Denied();
+			return run(false, async (tx) => ({
+				used: (await archiveSize(tx, scope)) / archiveLimit,
+			}));
+		},
+		// Every write locks the project row before it can commit. Taking that lock
+		// after the write has left this process proves that PostgreSQL ended it too,
+		// even if the connection was lost during its commit.
+		async settle(finished: () => Promise<void>) {
+			if (g.source !== "local" || !g.authorRoot) throw new Denied();
+			await finished();
+			return run(true, async (tx) => {
+				await tx`select id from project where id=${project} for update`;
+				return { settled: true as const };
+			});
 		},
 		edit(input: AuthorCommand) {
 			const root = g.authorRoot;

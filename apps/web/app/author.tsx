@@ -1,19 +1,21 @@
 "use client";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, type ReactNode } from "react";
 import type { AuthorSheet, AuthorCommand } from "@studio/contracts";
-import { boardClient } from "./board-client.ts";
+import { boardClient, unconfirmed } from "./board-client.ts";
 const api = boardClient();
 
 export function ChapterEditor({
 	project,
 	unit,
+	warning,
 	close,
 	refresh,
 }: {
 	project: string;
 	unit?: string;
+	warning: ReactNode;
 	close: () => void;
-	refresh: () => void;
+	refresh: (unconfirmed?: string) => void;
 }) {
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [sheet, setSheet] = useState<AuthorSheet>();
@@ -101,6 +103,7 @@ export function ChapterEditor({
 			);
 			dialog.current?.scrollTo({ top: 0 });
 		} catch (e) {
+			if (!saved) refresh(unconfirmed(e));
 			if (!saved && (e as { status?: number }).status === 409)
 				return await conflict(change).catch(() =>
 					setError(
@@ -138,6 +141,7 @@ export function ChapterEditor({
 			<small>
 				SYNTHETIC WORKSPACE　 /　 {d?.approved ? "APPROVED" : "DRAFT"}
 			</small>
+			{warning}
 			{notice && <p role="status">{notice}</p>}
 			{error && <p role="alert">{error}</p>}
 			{sheet ? (

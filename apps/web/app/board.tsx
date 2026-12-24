@@ -1,7 +1,7 @@
 "use client";
-import { useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import type { Board, Query, Workspace } from "@studio/contracts";
-import { boardClient } from "./board-client.ts";
+import { boardClient, unconfirmed } from "./board-client.ts";
 import { ChapterEditor } from "./author.tsx";
 import "./board.css";
 
@@ -10,6 +10,94 @@ const axes = ["chronology", "publication", "work"] as const;
 const api = boardClient();
 function message(error: unknown) {
 	return error instanceof Error ? error.message : "Unable to load board.";
+}
+
+const unchecked = "The backup size could not be checked.";
+function backupNotice(used: number) {
+	if (used > 1)
+		return "This project is too large to back up. You can keep editing, but new work is not protected. Keep your own copy of new text.";
+	if (used >= 0.7)
+		return `This project uses ${Math.floor(used * 100)}% of the backup size limit. Every save or move adds to it, and backups stop working above 100%. Stop the app and back up now.`;
+	return "";
+}
+
+// One per project. A write stays pending until the server confirms that it ended.
+function checks(project: string) {
+	const key = `unconfirmed/${project}`;
+	const pending = new Set<string>(
+		JSON.parse(sessionStorage.getItem(key) ?? "[]"),
+	);
+	const store = () => sessionStorage.setItem(key, JSON.stringify([...pending]));
+	return { pending, store, wanted: false, running: false };
+}
+
+// The backup size is checked apart from the board. An empty project is not checked.
+function useBackupNotice(project: string) {
+	const [notice, setNotice] = useState({ project: "", text: "", role: "" });
+	const shown = useRef("");
+	const jobs = useRef(new Map<string, ReturnType<typeof checks>>());
+	const check = useCallback(async (project: string, command?: string) => {
+		if (!project) return;
+		const show = (text: string, role = "alert") => {
+			if (shown.current === project) setNotice({ project, text, role });
+		};
+		const job = jobs.current.get(project) ?? checks(project);
+		jobs.current.set(project, job);
+		if (command) {
+			job.pending.add(command);
+			job.store();
+		}
+		// A size read now could miss a write that has not ended.
+		if (job.pending.size)
+			show(
+				"An earlier change may still be processing, so the backup size is not confirmed.",
+				"status",
+			);
+		job.wanted = true;
+		// One check runs at a time. A request made meanwhile starts one more after it.
+		if (job.running) return;
+		job.running = true;
+		while (job.wanted) {
+			job.wanted = false;
+			try {
+				for (const command of job.pending) {
+					await api.settle(project, command);
+					job.pending.delete(command);
+					job.store();
+				}
+			} catch {
+				continue;
+			}
+			const text = await api
+				.backup(project)
+				.then(({ used }) => backupNotice(used))
+				.catch(() => unchecked);
+			if (!job.wanted) show(text);
+		}
+		job.running = false;
+	}, []);
+	useEffect(() => {
+		shown.current = project;
+		check(project);
+		// Another window may have saved meanwhile.
+		const focus = () => check(project);
+		window.addEventListener("focus", focus);
+		return () => window.removeEventListener("focus", focus);
+	}, [project, check]);
+	const { text, role } = notice;
+	return [
+		notice.project === project && text && (
+			<p role={role}>
+				{text}{" "}
+				{(role === "status" || text === unchecked) && (
+					<button type="button" onClick={() => check(project)}>
+						Check again
+					</button>
+				)}
+			</p>
+		),
+		(command?: string) => check(project, command),
+	] as const;
 }
 
 export default function Planner({
@@ -64,6 +152,7 @@ export default function Planner({
 			document.getElementById(focus)?.scrollIntoView({ block: "start" });
 		}
 	}, [detail, focus]);
+	const [backup, checkBackup] = useBackupNotice(canEdit ? q.project : "");
 	const b = loading ? undefined : data;
 	async function inspect(row: Plot, target: string) {
 		if (!b) return;
@@ -100,7 +189,9 @@ export default function Planner({
 				command: crypto.randomUUID(),
 			});
 			change({});
+			checkBackup();
 		} catch (e) {
+			checkBackup(unconfirmed(e));
 			setError(message(e));
 		} finally {
 			setBusy(false);
@@ -240,13 +331,18 @@ export default function Planner({
 					</button>
 				)}
 			</header>
+			{!editing && backup}
 			{editing && (
 				<ChapterEditor
 					key={editing.unit ?? "new"}
 					project={q.project}
 					{...editing}
+					warning={backup}
 					close={() => setEditing(undefined)}
-					refresh={() => change({})}
+					refresh={(command) => {
+						change({});
+						checkBackup(command);
+					}}
 				/>
 			)}
 			<fieldset disabled={busy}>
@@ -286,7 +382,13 @@ export default function Planner({
 								))}
 						</optgroup>
 					</select>
-					<button type="button" onClick={() => change({})}>
+					<button
+						type="button"
+						onClick={() => {
+							change({});
+							checkBackup();
+						}}
+					>
 						Refresh
 					</button>
 				</section>

@@ -76,17 +76,19 @@ async function present(tx: TransactionSql) {
 // Keep PostgreSQL's exact bigint and microsecond values. Recompute generated columns on load.
 const structural = new Set(["unit_time", "storyline_member", "unit_link"]);
 const additions = ["version", "active", "changed_by", "reason"];
+function encoded(tx: TransactionSql, table: Table, legacy = false) {
+	// Keep pre-F1c studio-d/1 history byte-identical when there is no receipt.
+	return legacy && structural.has(table)
+		? tx`to_jsonb(r)-'version'-'active'-'changed_by'-'reason'`
+		: table === "order_change"
+			? tx`case when r.command_id is null then to_jsonb(r)-'command_id'-'command_body' else to_jsonb(r) end`
+			: tx`to_jsonb(r)`;
+}
 async function records(tx: TransactionSql, legacy = false) {
 	await tx`set local time zone 'UTC'`;
 	const result = {} as Record<Table, string[]>;
 	for (const table of await present(tx)) {
-		// Keep pre-F1c studio-d/1 history byte-identical when there is no receipt.
-		const record =
-			legacy && structural.has(table)
-				? tx`to_jsonb(r)-'version'-'active'-'changed_by'-'reason'`
-				: table === "order_change"
-					? tx`case when r.command_id is null then to_jsonb(r)-'command_id'-'command_body' else to_jsonb(r) end`
-					: tx`to_jsonb(r)`;
+		const record = encoded(tx, table, legacy);
 		const rows =
 			await tx`select (${record})::text as data from ${tx(table)} r order by (${record})::text collate "C"`;
 		result[table] = rows.map((x) => x.data);
@@ -193,7 +195,50 @@ function summarize(graph: Record<Table, string[]>) {
 	);
 }
 
+export const archiveLimit = 32 * 1024 * 1024;
 export class ArchiveLimit extends Error {}
+type Contents = Pick<
+	z.infer<typeof packet>,
+	"cutoff" | "inventory" | "records" | "files"
+>;
+function envelope(s: Scope, contents: Contents) {
+	return canonical({
+		format: "studio-d/2",
+		id: randomUUID(),
+		tenant: s.tenant,
+		project: s.project,
+		exclusions: "identities,credentials,leases,jobs,grants,logs",
+		...contents,
+	});
+}
+// The exact length of the archive that exportProject would build from this
+// snapshot. PostgreSQL measures the rows, and no file is read.
+export async function archiveSize(tx: TransactionSql, s: Scope) {
+	await authorize(tx, s);
+	await tx`set local time zone 'UTC'`;
+	const digest = "0".repeat(64);
+	const inventory: Contents["inventory"] = {};
+	const records: Contents["records"] = {};
+	let content = 0;
+	for (const table of await present(tx)) {
+		const [{ count, size }] =
+			await tx`select count(*)::int count,coalesce(sum(octet_length(to_json((${encoded(tx, table)})::text)::text)),0)::float8 size from ${tx(table)} r`;
+		const list = size + Math.max(count - 1, 0);
+		inventory[table] = { count, size: list + 2, digest };
+		records[table] = [];
+		content += list;
+	}
+	const files = [];
+	for (const { size } of await tx`select size from stored_blob`) {
+		files.push({ digest, size, base64: "" });
+		content += 4 * Math.ceil(size / 3);
+	}
+	const cutoff = "0000-00-00T00:00:00.000000Z";
+	return (
+		Buffer.byteLength(envelope(s, { cutoff, inventory, records, files })) +
+		content
+	);
+}
 export async function exportProject(
 	tx: TransactionSql,
 	s: Scope,
@@ -206,19 +251,15 @@ export async function exportProject(
 	const graph = await records(tx);
 	const [stamp] =
 		await tx`select to_char(transaction_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cutoff`;
-	const data = packet.parse({
-		format: "studio-d/2",
-		id: randomUUID(),
-		tenant: s.tenant,
-		project: s.project,
-		cutoff: stamp.cutoff,
-		inventory: summarize(graph),
-		exclusions: "identities,credentials,leases,jobs,grants,logs",
-		records: graph,
-		files: await verify(tx, s, root),
-	});
-	const archive = Buffer.from(canonical(data));
-	if (archive.length > 32 * 1024 * 1024)
+	const archive = Buffer.from(
+		envelope(s, {
+			cutoff: stamp.cutoff,
+			inventory: summarize(graph),
+			records: graph,
+			files: await verify(tx, s, root),
+		}),
+	);
+	if (archive.length > archiveLimit)
 		throw new ArchiveLimit("Local archive limit");
 	return { archive, digest: sha(archive) };
 }
@@ -278,7 +319,7 @@ async function loadArchive(
 	trustedDigest: string,
 	recovering = false,
 ) {
-	if (archive.length > 32 * 1024 * 1024 || sha(archive) !== trustedDigest)
+	if (archive.length > archiveLimit || sha(archive) !== trustedDigest)
 		throw Error("Untrusted archive");
 	const data = packet.parse(JSON.parse(archive.toString("utf8")));
 	if (
