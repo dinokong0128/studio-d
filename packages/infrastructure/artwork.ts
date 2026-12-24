@@ -35,6 +35,7 @@ const spec = z.strictObject({
 });
 const plan = z.array(spec).min(1).max(32);
 const grant = z.strictObject({
+	acknowledge: z.array(id).max(160).optional(),
 	plan: z.string().length(64),
 	contexts: ids.min(1),
 	currency: z.literal("SIM"),
@@ -63,7 +64,7 @@ const command = z.discriminatedUnion("kind", [
 		kind: z.literal("reconcile"),
 		context: id,
 		attempt: id,
-		decision: z.literal("chargeMaximum"),
+		decision: z.enum(["chargeMaximum", "chargeRecorded"]),
 		reason: z.string().trim().min(1).max(512),
 	}),
 	z.strictObject({ kind: z.literal("recheck"), context: id, attempt: id }),
@@ -84,9 +85,12 @@ type Attempt = {
 	actual?: number;
 	receipt?: string;
 	interrupted?: boolean;
+	rechecking?: boolean;
+	acknowledged?: string;
 	accounted?: number;
 	grantKey?: string;
 	status:
+		| "unsent"
 		| "admitted"
 		| "unknown"
 		| "refused"
@@ -190,7 +194,9 @@ function total(state: State) {
 	return {
 		held: all.reduce((n, x) => n + x.held, 0),
 		spent: all.reduce((n, x) => n + (x.actual ?? x.accounted ?? 0), 0),
-		frozen: all.some((x) => (x.actual ?? x.accounted ?? 0) > 10),
+		frozen: all.some(
+			(x) => !x.acknowledged && (x.actual ?? x.accounted ?? 0) > 10,
+		),
 	};
 }
 const last = (step: Step) => step.attempts.at(-1);
@@ -450,8 +456,8 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			);
 			const { now } = await clock(tx);
 			if (input.kind === "reconcile") {
-				// Only a conservative close is supported without independently verified
-				// provider evidence. Never fabricate a receipt, refund or retry right.
+				// A caller cannot supply a cost. Use the sealed late receipt or
+				// conservatively account the whole reservation.
 				const x = find(r, input.context),
 					a = last(x);
 				requireThat(
@@ -460,10 +466,23 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						a.status === "unknown" &&
 						a.held > 0,
 				);
-				a.accounted = a.held;
+				if (input.decision === "chargeRecorded") {
+					const [late] =
+						await tx`select evidence from artwork_history where run=${run} and cause=${a.id} and kind='late' and evidence->>'context'=${x.context}`;
+					requireThat(
+						late?.evidence.receipt &&
+							Number.isSafeInteger(late.evidence.actual) &&
+							late.evidence.actual >= 0,
+					);
+					a.actual = late.evidence.actual;
+					a.receipt = late.evidence.receipt;
+				} else a.accounted = a.held;
 				a.held = 0;
 				a.status = "closed";
-				block(x, "charged maximum; no resend");
+				block(
+					x,
+					a.receipt ? "recorded cost; no resend" : "charged maximum; no resend",
+				);
 			} else if (input.kind === "pause" || input.kind === "cancel") {
 				s.control = input.kind === "pause" ? "paused" : "cancelled";
 				for (const x of s.steps) {
@@ -523,11 +542,19 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					// An owner-approved successor explicitly covers the cumulative scope.
 					// Never replenish spend, holds, attempt counts or correction allowances.
 					const budget = total(s);
+					const overruns = s.steps
+						.flatMap((x) => x.attempts)
+						.filter((a) => !a.acknowledged && (a.actual ?? 0) > 10);
+					const ack = g.acknowledge ?? [];
+					requireThat(
+						ack.length === overruns.length &&
+							overruns.every((a) => ack.includes(a.id)),
+					);
+					for (const a of overruns) a.acknowledged = key;
 					requireThat(
 						s.plan === g.plan &&
 							g.expires > now &&
 							new Set(g.contexts).size === g.contexts.length &&
-							!budget.frozen &&
 							g.cap >= budget.spent + budget.held &&
 							(!s.grant ||
 								s.grant.contexts.every((c) => g.contexts.includes(c))),
@@ -588,10 +615,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							a?.id === input.attempt &&
 							a.status === "quarantined" &&
 							a.receipt &&
-							a.candidate &&
-							authorized(r, x, now),
+							a.candidate,
 					);
 					await verifyBytes(tx, r, a);
+					a.rechecking = true;
 					a.status = "stored";
 					x.status = "stored";
 					delete x.reason;
@@ -758,7 +785,11 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			if (!a || x.status !== "stored" || a.id !== snapshot.attempt) return;
 			const { epoch, now } = await clock(tx);
 			if (epoch !== snapshot.epoch) return true;
-			if (!snapshot.qa || !authorized(r, x, now)) {
+			if (
+				!snapshot.qa ||
+				r.state.control !== "active" ||
+				(!a.rechecking && !authorized(r, x, now))
+			) {
 				a.status = "quarantined";
 				block(x, "stale result");
 			} else {
@@ -952,7 +983,29 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				);
 			});
 			const { prepared, payload, n } = admission;
-			if (!current) return;
+			if (!current) {
+				// Only the live continuation that still owns the unsent request can
+				// release it. Recovery after process death has no such proof.
+				await transaction(true, async (tx) => {
+					const r = await load(tx, run),
+						x = find(r, context),
+						a = last(x);
+					if (
+						!a ||
+						a.id !== attempt ||
+						x.epoch !== fence ||
+						!(a.status === "admitted" || a.status === "unknown")
+					)
+						return;
+					a.status = "unsent";
+					a.held = 0;
+					a.actual = 0;
+					x.status = "waiting";
+					delete x.reason;
+					await save(tx, r, attempt, "not sent", { context, attempt: a });
+				});
+				return;
+			}
 			requireThat(
 				seal(prepared.images.map(sha)) ===
 					seal(prepared.request.references.map((i) => i.digest)),
@@ -987,6 +1040,12 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					await save(tx, r, attempt, "late", {
 						context,
 						fault,
+						...(fault === "lost"
+							? {}
+							: {
+									receipt: uuid(),
+									actual: accepted ? (fault === "overrun" ? 12 : 7) : 0,
+								}),
 						digest: bytes ? sha(bytes) : null,
 						bytes: bytes?.toString("base64"),
 					});

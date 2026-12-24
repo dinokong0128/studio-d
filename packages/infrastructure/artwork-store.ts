@@ -22,6 +22,7 @@ export type Ticket = {
 export type Run<T> = {
 	id: string;
 	version: number;
+	sequence?: number;
 	revision_id: string;
 	event_id: string;
 	state: T;
@@ -107,7 +108,9 @@ export async function artworkStore<T>(session: Session) {
 	async function load(tx: Tx, id: string) {
 		const [r] = await tx<
 			Run<T>[]
-		>`select id,version,revision_id,event_id,state from artwork_run where id=${id}`;
+		>`select id,version as sequence,revision_id,event_id,state,
+ (select max(version) from artwork_history where run=${id} and kind<>'renew') as version
+ from artwork_run where id=${id}`;
 		if (!r) throw Error("Unavailable run");
 		return r;
 	}
@@ -123,11 +126,13 @@ export async function artworkStore<T>(session: Session) {
 			await tx`insert into artwork_run(tenant_id,project_id,id,actor_id,revision_id,event_id,version,state) values(${tenant},${project},${r.id},${actor},${r.revision_id},${r.event_id},1,${state}::text::jsonb)`;
 		} else {
 			const rows =
-				await tx`update artwork_run set version=version+1,state=${state}::text::jsonb where id=${r.id} and version=${r.version} returning version`;
+				await tx`update artwork_run set version=version+1,state=${state}::text::jsonb where id=${r.id} and version=${r.sequence ?? r.version} returning version`;
 			if (!rows.length) throw Error("Conflict");
 		}
-		r.version++;
-		await tx`insert into artwork_history(tenant_id,project_id,actor_id,run,version,cause,kind,evidence) values(${tenant},${project},${actor},${r.id},${r.version},${cause},${kind},${JSON.stringify(evidence)}::text::jsonb)`;
+		// Heartbeats advance the audit sequence and CAS fence only.
+		r.sequence = (r.sequence ?? r.version) + 1;
+		if (kind !== "renew") r.version = r.sequence;
+		await tx`insert into artwork_history(tenant_id,project_id,actor_id,run,version,cause,kind,evidence) values(${tenant},${project},${actor},${r.id},${r.sequence},${cause},${kind},${JSON.stringify(evidence)}::text::jsonb)`;
 	}
 	async function command(
 		key: string,
