@@ -7,6 +7,7 @@ import {
 	type ZodTypeProvider,
 } from "fastify-type-provider-zod";
 import { planning, Denied, type Grant } from "./planning.ts";
+import { writes } from "./writes.ts";
 import { PlannerConflict } from "@studio/infrastructure";
 import {
 	health,
@@ -15,6 +16,8 @@ import {
 	authorSheet,
 	backupQuery,
 	backupUse,
+	settleQuery,
+	settled,
 	written,
 	board,
 	query,
@@ -45,6 +48,7 @@ export async function server(
 			if (!g) throw new Denied();
 			return planning(g, project);
 		};
+		const tracked = writes();
 		app.setErrorHandler((error, _, reply) => {
 			if (
 				error instanceof Error &&
@@ -88,10 +92,25 @@ export async function server(
 			(req) => access(req.headers.authorization, req.body.project).backup(),
 		);
 		app.post(
+			"/planner/settle",
+			{ schema: { body: settleQuery, response: { 200: settled } } },
+			(req) => {
+				const { project, command } = req.body;
+				return access(req.headers.authorization, project).settle(() =>
+					tracked.finish(`${project}/${command}`),
+				);
+			},
+		);
+		app.post(
 			"/planner/edit",
 			{ schema: { body: authorCommand, response: { 200: written } } },
-			(req) =>
-				access(req.headers.authorization, req.body.project).edit(req.body),
+			(req) => {
+				const { project, command } = req.body;
+				const plan = access(req.headers.authorization, project);
+				return tracked.run(command && `${project}/${command}`, () =>
+					plan.edit(req.body),
+				);
+			},
 		);
 		app.post(
 			"/planner/read",
@@ -110,8 +129,11 @@ export async function server(
 		app.post(
 			"/planner/move",
 			{ schema: { body: move, response: { 200: receipt } } },
-			(req) =>
-				access(req.headers.authorization, req.body.project).move(req.body),
+			(req) => {
+				const { project, command } = req.body;
+				const plan = access(req.headers.authorization, project);
+				return tracked.run(`${project}/${command}`, () => plan.move(req.body));
+			},
 		);
 	}
 	app.get(

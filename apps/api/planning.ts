@@ -72,6 +72,17 @@ export function planning(g: Grant, project: string) {
 				used: (await archiveSize(tx, scope)) / archiveLimit,
 			}));
 		},
+		// Every write locks the project row before it can commit. Taking that lock
+		// after the write has left this process proves that PostgreSQL ended it too,
+		// even if the connection was lost during its commit.
+		async settle(finished: () => Promise<void>) {
+			if (g.source !== "local" || !g.authorRoot) throw new Denied();
+			await finished();
+			return run(true, async (tx) => {
+				await tx`select id from project where id=${project} for update`;
+				return { settled: true as const };
+			});
+		},
 		edit(input: AuthorCommand) {
 			const root = g.authorRoot;
 			if (g.source !== "local" || !root) throw new Denied();

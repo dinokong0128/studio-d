@@ -121,6 +121,8 @@ const base = z.string().regex(/^[a-f0-9]{64}$/);
 const chapter = { unit: id, base };
 export const authorCommand = z.strictObject({
 	project: id,
+	// Names this write, so a client that loses the response can settle it.
+	command: id.optional(),
 	change: z.discriminatedUnion("kind", [
 		z.strictObject({
 			kind: z.literal("create"),
@@ -186,6 +188,9 @@ export const sheetQuery = z.strictObject({
 export const backupQuery = z.strictObject({ project: id });
 // Share of the backup size limit in use. Backups are refused above one.
 export const backupUse = z.object({ used: z.number().nonnegative() });
+// Answers once an earlier write has ended, whether it was saved or not.
+export const settleQuery = z.strictObject({ project: id, command: id });
+export const settled = z.object({ settled: z.literal(true) });
 export const authorSheet = z.object({
 	units: z.array(z.object({ id, title, required: z.boolean() })),
 	lines: z.array(z.object({ id, name: title, member: z.boolean() })),
