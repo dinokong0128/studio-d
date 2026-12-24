@@ -72,9 +72,20 @@ export async function artworkStore<T>(session: Session) {
 		retryBackoff: true,
 		expireInSeconds: 30,
 	});
-	async function send(tx: Tx, ticket: Ticket, delay = 0) {
+	async function send(tx: Tx, ticket: Ticket, delay: number | Date = 0) {
 		// pg-boss owns a separate schema. Restore the restricted role before
 		// returning. No caller SQL or job-controlled identifiers in this window.
+		const deadline =
+			typeof delay === "number" && delay > 0
+				? new Date(
+						Number(
+							(
+								await tx`select floor(extract(epoch from clock_timestamp())*1000)::bigint ms`
+							)[0].ms,
+						) +
+							delay * 1000,
+					)
+				: delay;
 		await tx`reset role`;
 		const job = await boss.send(queue, ticket, {
 			db: {
@@ -84,7 +95,11 @@ export async function artworkStore<T>(session: Session) {
 					return { rows: await tx.unsafe(text, [values[0]]) };
 				},
 			},
-			startAfter: delay,
+			// A numeric pg-boss offset is measured from transaction start.
+			// Calculate relative delays from the live DB clock after lock waits.
+			startAfter: deadline,
+			heartbeatSeconds: 30,
+			expireInSeconds: 300,
 		});
 		if (!job) throw Error("Dispatch failed");
 		await setup(tx);

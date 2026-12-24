@@ -8,6 +8,7 @@ import { artwork, type Laboratory } from "./artwork.ts";
 import { tideglass } from "./tideglass.ts";
 import { contexts } from "./context.ts";
 import { seal } from "./blobs.ts";
+import { artworkStore, type Ticket } from "./artwork-store.ts";
 import { client } from "./index.ts";
 
 test("owner-directed recovery", async (t) => {
@@ -234,6 +235,112 @@ test("owner-directed recovery", async (t) => {
 			await f.act({ kind: "resume" });
 			await f.drain();
 			assert.equal((await f.one()).status, "review");
+			assert.equal(f.calls.length, 1);
+		},
+	);
+
+	let first = true;
+	await scenario(
+		"early maintenance after lost claim schedules its own successor",
+		{
+			async checkpoint(p) {
+				if (p === "claim" && first) {
+					first = false;
+					throw Error("crash");
+				}
+			},
+		},
+		async (f) => {
+			await f.grant();
+			const store = await artworkStore({
+				scope: f.s,
+				setup: f.setup,
+				root: f.root,
+			});
+			const { boss, queue } = store;
+			try {
+				// Hold the project fence longer than the original one-second slack.
+				let locked!: () => void;
+				const ready = new Promise<void>((resolve) => {
+					locked = resolve;
+				});
+				const lock = f.run(f.s, async (tx) => {
+					await tx`select id from project for update`;
+					locked();
+					await wait(1500);
+				});
+				await ready;
+				await assert.rejects(f.next(), /crash/);
+				await lock;
+				const x = await f.one();
+				const scheduled = await boss.fetch<Ticket>(queue, {
+					ignoreStartAfter: true,
+					batchSize: 10,
+					includeMetadata: true,
+				});
+				const wake = scheduled.find((j) => j.data.correlation === x.claim);
+				assert.ok(wake);
+				assert.ok(new Date(wake.startAfter).getTime() >= x.until);
+				// Exhaust the other wakeups, then inject a premature maintenance job.
+				for (const job of scheduled) await boss.complete(queue, job.id);
+				await f.run(f.s, async (tx) => {
+					await tx`update artwork_run set state=jsonb_set(state,'{steps,0,until}',to_jsonb(floor(extract(epoch from clock_timestamp())*1000)::bigint+2500)) where id=${f.key}`;
+				});
+				await boss.send(queue, wake.data);
+				await f.next();
+				assert.equal((await f.one()).status, "claimed");
+				await f.work();
+				const deadline = Date.now() + 20000;
+				while (Date.now() < deadline && (await f.one()).status !== "review")
+					await wait(300);
+				assert.equal((await f.one()).status, "review");
+				assert.equal(f.calls.length, 1);
+			} finally {
+				await boss.stop();
+			}
+		},
+	);
+	let bump: () => Promise<unknown>;
+	let changed = false;
+	await scenario(
+		"review retries unrelated epoch change without quarantining paid bytes",
+		{
+			async checkpoint(p) {
+				if (p === "reviewed" && !changed) {
+					changed = true;
+					await bump();
+				}
+			},
+		},
+		async (f) => {
+			bump = () =>
+				f.run(f.s, async (tx) => {
+					await tx`update project set planner_epoch=planner_epoch+1`;
+				});
+			await f.grant();
+			await f.drain();
+			assert.ok(changed);
+			assert.equal((await f.one()).status, "review");
+			assert.equal(f.calls.length, 1);
+		},
+	);
+	await scenario(
+		"real worker renews during a 32 second simulated call",
+		{
+			async checkpoint(p) {
+				if (p === "accepted") await wait(32000);
+			},
+		},
+		async (f) => {
+			await f.grant();
+			await f.work();
+			const deadline = Date.now() + 55000;
+			while (Date.now() < deadline && (await f.one()).status !== "review")
+				await wait(500);
+			const r = await f.read();
+			assert.ok(r.history.some((h) => h.kind === "renew"));
+			assert.equal(r.state.steps[0].status, "review");
+			assert.equal(r.budget.spent, 7);
 			assert.equal(f.calls.length, 1);
 		},
 	);

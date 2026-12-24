@@ -124,6 +124,7 @@ type Step = Intent & {
 	after: number;
 	attempts: Attempt[];
 	corrections: number;
+	correction?: { key: string; candidate: string; findings: string };
 	selected?: z.infer<typeof choice>;
 };
 type State = {
@@ -154,6 +155,7 @@ export type Laboratory = {
 			| "admission"
 			| "submit"
 			| "accepted"
+			| "reviewed"
 			| "commit",
 		context: string,
 	) => Promise<void>;
@@ -293,7 +295,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				generation: 0,
 				correlation: x.delivery,
 			},
-			delay + 61,
+			new Date(x.until + 1000),
 		);
 	}
 	async function propagate(tx: Tx, r: Art) {
@@ -539,6 +541,11 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					);
 					verifyBytes(base);
 					x.corrections = 1;
+					x.correction = {
+						key,
+						candidate: input.candidate,
+						findings: input.findings,
+					};
 					await dispatch(tx, r, x);
 				} else if (input.kind === "recheck") {
 					const x = find(r, input.context),
@@ -669,6 +676,14 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 		});
 	}
 	async function finish(run: string, context: string, delivery?: Ticket) {
+		for (let pass = 0; pass < 3; pass++) {
+			const retry = await reviewOnce(run, context, delivery);
+			if (!retry) return;
+		}
+		// Preserve stored bytes and let the durable review job retry.
+		throw Error("Refresh review");
+	}
+	async function reviewOnce(run: string, context: string, delivery?: Ticket) {
 		const snapshot = await transaction(false, async (tx) => {
 			const r = await load(tx, run),
 				x = find(r, context),
@@ -697,14 +712,15 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			return { qa, epoch, attempt: a.id };
 		});
 		if (!snapshot) return;
-		await transaction(true, async (tx) => {
+		await lab.checkpoint?.("reviewed", context);
+		return transaction(true, async (tx) => {
 			const r = await load(tx, run),
 				x = find(r, context),
 				a = last(x);
 			if (r.state.control === "paused") return;
 			if (!a || x.status !== "stored" || a.id !== snapshot.attempt) return;
 			const { epoch, now } = await clock(tx);
-			requireThat(epoch === snapshot.epoch, "Refresh review");
+			if (epoch !== snapshot.epoch) return true;
 			if (!snapshot.qa || !authorized(r, x, now)) {
 				a.status = "quarantined";
 				block(x, "stale result");
@@ -736,10 +752,13 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				x.generation !== generation ||
 				x.delivery !== correlation ||
 				r.state.control !== "active" ||
-				x.status !== "ready" ||
-				x.after > now
+				x.status !== "ready"
 			)
 				return;
+			if (x.after > now) {
+				await send(tx, job, new Date(x.after));
+				return;
+			}
 			x.status = "claimed";
 			x.epoch++;
 			x.until = now + 30000;
@@ -751,177 +770,232 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				generation,
 				epoch: x.epoch,
 			});
-			await send(tx, { ...job, generation: 0, correlation: attempt }, 31);
+			await send(
+				tx,
+				{ ...job, generation: 0, correlation: attempt },
+				new Date(x.until + 1000),
+			);
 			return { attempt, fence: x.epoch };
 		});
 		if (!claim) return;
 		const { attempt, fence } = claim;
-		await lab.checkpoint?.("claim", context);
-		const { p, epoch, children } = await material(run, context, attempt);
-		await lab.checkpoint?.("prepared", context);
-		const admission = await transaction(true, async (tx) => {
-			const r = await load(tx, run),
-				x = find(r, context),
-				g = r.state.grant;
-			const time = await clock(tx);
-			if (
-				x.epoch !== fence ||
-				x.status !== "claimed" ||
-				x.generation !== generation ||
-				x.until <= time.now
-			)
-				return;
-			if (time.epoch !== epoch) {
-				await dispatch(tx, r, x);
-				await save(tx, r, attempt, "refresh", { context });
-				return;
-			}
-			const budget = total(r.state);
-			if (
-				!g ||
-				x.corrections > g.corrections ||
-				!children ||
-				!authorized(r, x, time.now)
-			)
-				block(x, "authority");
-			else if (p.status !== "ready" || !exact(r, x, p))
-				block(x, p.status === "blocked" ? p.error : "stale");
-			else if (
-				x.attempts.length >= g.attempts ||
-				budget.frozen ||
-				budget.held + budget.spent + 10 > g.cap
-			)
-				block(x, "limit");
-			else {
+		// PG-boss maintains the worker job heartbeat. The domain fence is
+		// independent, renewable only by this exact live attempt, and bounded.
+		const started = performance.now();
+		let pending: Promise<void> | undefined;
+		const pulse = setInterval(() => {
+			if (pending || performance.now() - started >= 240000) return;
+			pending = transaction(true, async (tx) => {
+				const r = await load(tx, run),
+					x = find(r, context);
+				const { now } = await clock(tx);
+				if (
+					x.epoch !== fence ||
+					x.generation !== generation ||
+					x.claim !== attempt ||
+					(x.status !== "claimed" && x.status !== "admitted") ||
+					now >= x.until
+				)
+					return;
+				x.until = now + 30000;
+				await save(tx, r, attempt, "renew", { context, fence, until: x.until });
+			})
+				.then(
+					() => {},
+					() => {
+						console.error("Artwork lease extension failed");
+					},
+				)
+				.finally(() => {
+					pending = undefined;
+				});
+		}, 10000);
+		try {
+			await lab.checkpoint?.("claim", context);
+			const { p, epoch, children } = await material(run, context, attempt);
+			await lab.checkpoint?.("prepared", context);
+			const admission = await transaction(true, async (tx) => {
+				const r = await load(tx, run),
+					x = find(r, context),
+					g = r.state.grant;
+				const time = await clock(tx);
+				if (
+					x.epoch !== fence ||
+					x.status !== "claimed" ||
+					x.generation !== generation ||
+					x.until <= time.now
+				)
+					return;
+				if (time.epoch !== epoch) {
+					await dispatch(tx, r, x);
+					await save(tx, r, attempt, "refresh", { context });
+					return;
+				}
+				const budget = total(r.state);
 				const base = x.attempts
 					.slice()
 					.reverse()
 					.find((a) => a.qa);
-				const correction = base
-					? { base: base.candidate, qa: base.qa, preserve: p.input.preserve }
-					: null;
-				if (base) verifyBytes(base);
-				const intent = seal([g.plan, x.context, correction]);
-				const payload = seal([p.prepared.digest, intent]);
-				const a: Attempt = {
-					id: attempt,
-					grantKey: r.state.grantKey,
-					payload,
-					intent,
-					held: 10,
-					status: "admitted",
-				};
-				x.attempts.push(a);
-				x.status = "admitted";
-				await save(tx, r, attempt, "admitted", {
-					context,
-					attempt: a,
-					request: p.prepared.request,
-					correction,
-					fence,
-				});
-				return { payload, n: x.attempts.length, prepared: p.prepared };
-			}
-			await save(tx, r, attempt, "denied", { context, reason: x.reason });
-		});
-		if (!admission) return;
-		await lab.checkpoint?.("admission", context);
-		// Nothing persisted is a reusable send token. Only this continuation
-		// may cross the synthetic transport boundary, once.
-		const current = await transaction(false, async (tx) => {
-			const r = await load(tx, run),
-				x = find(r, context),
-				time = await clock(tx);
-			return (
-				time.epoch === epoch &&
-				x.epoch === fence &&
-				x.until > time.now &&
-				x.status === "admitted" &&
-				last(x)?.id === attempt &&
-				authorized(r, x, time.now)
-			);
-		});
-		const { prepared, payload, n } = admission;
-		if (!current) return;
-		requireThat(
-			seal(prepared.images.map(sha)) ===
-				seal(prepared.request.references.map((i) => i.digest)),
-		);
-		await lab.checkpoint?.("submit", context);
-		const fault = lab.fault?.(context, n);
-		const accepted = fault !== "technical" && fault !== "refusal";
-		if (accepted) await lab.checkpoint?.("accepted", context);
-		const bytes =
-			accepted && fault !== "lost"
-				? sample(prepared.request.context.output.width, payload)
-				: null;
-		const outcome = await material(run, context, attempt);
-		await transaction(true, async (tx) => {
-			const r = await load(tx, run),
-				x = find(r, context),
-				a = last(x);
-			const time = await clock(tx);
-			if (
-				!a ||
-				a.id !== attempt ||
-				a.status !== "admitted" ||
-				x.status !== "admitted" ||
-				x.epoch !== fence ||
-				time.now >= x.until
-			) {
-				await save(tx, r, attempt, "late", {
-					context,
-					fault,
-					digest: bytes ? sha(bytes) : null,
-					bytes: bytes?.toString("base64"),
-				});
-				return;
-			}
-			if (fault === "lost") {
-				x.status = "unknown";
-				x.reason =
-					"Verify provider receipt and cost manually. Reservation held.";
-				a.status = "unknown";
-			} else {
-				a.receipt = uuid();
-				a.actual = accepted ? (fault === "overrun" ? 12 : 7) : 0;
-				a.held = 0;
-				if (bytes) {
-					a.bytes = bytes.toString("base64");
-					a.candidate = { id: uuid(), revision: uuid(), digest: sha(bytes) };
-					verifyBytes(a);
+				// Reject legacy queued automatic corrections and mismatched bases.
+				if (
+					base &&
+					(!x.correction ||
+						x.corrections !== 1 ||
+						x.correction.candidate !== base.candidate?.id ||
+						x.correction.findings !== seal(base.qa))
+				) {
+					x.status = "review";
+					delete x.reason;
+					await save(tx, r, attempt, "owner correction required", { context });
+					return;
 				}
 				if (
-					a.interrupted ||
-					time.epoch !== outcome.epoch ||
-					!exact(r, x, outcome.p) ||
-					!outcome.children ||
+					!g ||
+					x.corrections > g.corrections ||
+					!children ||
 					!authorized(r, x, time.now)
-				) {
-					a.status = "quarantined";
-					block(x, "stale result");
-				} else if (fault === "technical") {
-					a.status = "rejected";
-					if (x.attempts.length < (r.state.grant?.attempts ?? 0))
-						await dispatch(tx, r, x, 2);
-					else block(x, "exhausted");
-				} else if (fault === "refusal") {
-					a.status = "refused";
-					block(x, "refusal");
-				} else {
-					a.status = "stored";
-					x.status = "stored";
-					await queueReview(tx, r, x, a);
+				)
+					block(x, "authority");
+				else if (p.status !== "ready" || !exact(r, x, p))
+					block(x, p.status === "blocked" ? p.error : "stale");
+				else if (
+					x.attempts.length >= g.attempts ||
+					budget.frozen ||
+					budget.held + budget.spent + 10 > g.cap
+				)
+					block(x, "limit");
+				else {
+					const correction = base
+						? {
+								owner: x.correction?.key,
+								base: base.candidate,
+								qa: base.qa,
+								preserve: p.input.preserve,
+							}
+						: null;
+					if (base) verifyBytes(base);
+					const intent = seal([g.plan, x.context, correction]);
+					const payload = seal([p.prepared.digest, intent]);
+					const a: Attempt = {
+						id: attempt,
+						grantKey: r.state.grantKey,
+						payload,
+						intent,
+						held: 10,
+						status: "admitted",
+					};
+					x.attempts.push(a);
+					x.status = "admitted";
+					await save(tx, r, attempt, "admitted", {
+						context,
+						attempt: a,
+						request: p.prepared.request,
+						correction,
+						fence,
+					});
+					return { payload, n: x.attempts.length, prepared: p.prepared };
 				}
-			}
-			await save(tx, r, attempt, "outcome", {
-				context,
-				attempt: a,
-				status: x.status,
+				await save(tx, r, attempt, "denied", { context, reason: x.reason });
 			});
-		});
-		await lab.checkpoint?.("commit", context);
-		if (fault !== "storage") await finish(run, context);
+			if (!admission) return;
+			await lab.checkpoint?.("admission", context);
+			// Nothing persisted is a reusable send token. Only this continuation
+			// may cross the synthetic transport boundary, once.
+			const current = await transaction(false, async (tx) => {
+				const r = await load(tx, run),
+					x = find(r, context),
+					time = await clock(tx);
+				return (
+					time.epoch === epoch &&
+					x.epoch === fence &&
+					x.until > time.now &&
+					x.status === "admitted" &&
+					last(x)?.id === attempt &&
+					authorized(r, x, time.now)
+				);
+			});
+			const { prepared, payload, n } = admission;
+			if (!current) return;
+			requireThat(
+				seal(prepared.images.map(sha)) ===
+					seal(prepared.request.references.map((i) => i.digest)),
+			);
+			await lab.checkpoint?.("submit", context);
+			const fault = lab.fault?.(context, n);
+			const accepted = fault !== "technical" && fault !== "refusal";
+			if (accepted) await lab.checkpoint?.("accepted", context);
+			const bytes =
+				accepted && fault !== "lost"
+					? sample(prepared.request.context.output.width, payload)
+					: null;
+			// Persist the known outcome before doing fresh I/O. Only the
+			// separately fenced review may promote it after exact re-resolution.
+			await transaction(true, async (tx) => {
+				const r = await load(tx, run),
+					x = find(r, context),
+					a = last(x);
+				const time = await clock(tx);
+				if (
+					!a ||
+					a.id !== attempt ||
+					a.status !== "admitted" ||
+					x.status !== "admitted" ||
+					x.epoch !== fence ||
+					time.now >= x.until
+				) {
+					await save(tx, r, attempt, "late", {
+						context,
+						fault,
+						digest: bytes ? sha(bytes) : null,
+						bytes: bytes?.toString("base64"),
+					});
+					return;
+				}
+				if (fault === "lost") {
+					x.status = "unknown";
+					x.reason =
+						"Verify provider receipt and cost manually. Reservation held.";
+					a.status = "unknown";
+				} else {
+					a.receipt = uuid();
+					a.actual = accepted ? (fault === "overrun" ? 12 : 7) : 0;
+					a.held = 0;
+					if (bytes) {
+						a.bytes = bytes.toString("base64");
+						a.candidate = { id: uuid(), revision: uuid(), digest: sha(bytes) };
+						verifyBytes(a);
+					}
+					if (bytes && (a.interrupted || !authorized(r, x, time.now))) {
+						a.status = "quarantined";
+						block(x, "stale result");
+					} else if (fault === "technical") {
+						a.status = "rejected";
+						if (a.interrupted || !authorized(r, x, time.now))
+							block(x, "authority");
+						else if (x.attempts.length < (r.state.grant?.attempts ?? 0))
+							await dispatch(tx, r, x, 2);
+						else block(x, "exhausted");
+					} else if (fault === "refusal") {
+						a.status = "refused";
+						block(x, "refusal");
+					} else {
+						a.status = "stored";
+						x.status = "stored";
+						await queueReview(tx, r, x, a);
+					}
+				}
+				await save(tx, r, attempt, "outcome", {
+					context,
+					attempt: a,
+					status: x.status,
+				});
+			});
+			await lab.checkpoint?.("commit", context);
+			if (fault !== "storage") await finish(run, context);
+		} finally {
+			clearInterval(pulse);
+			await pending;
+		}
 	}
 	async function recover(run: string, delivery?: Ticket) {
 		const pending = await transaction(true, async (tx) => {
@@ -940,7 +1014,18 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			const pending: string[] = [];
 			for (const x of r.state.steps) {
 				if (x.status === "stored") pending.push(x.context);
-				if (x.until > now) continue;
+				if (x.until > now) {
+					// An early or pre-renewal wake must never be the last one.
+					if (
+						delivery?.step === x.context &&
+						((x.status === "ready" && delivery.correlation === x.delivery) ||
+							(["claimed", "admitted"].includes(x.status) &&
+								delivery.correlation === x.claim))
+					) {
+						await send(tx, delivery, new Date(x.until + 1000));
+					}
+					continue;
+				}
 				if (x.status === "admitted") {
 					const a = last(x);
 					requireThat(a);
@@ -980,12 +1065,20 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 	async function next() {
 		const [job] = await boss.fetch<Ticket>(queue);
 		if (!job) return false;
+		// fetch() lacks the automatic heartbeat of work().
+		const pulse = setInterval(() => {
+			void boss
+				.touch(queue, job.id)
+				.catch(() => console.error("Artwork queue heartbeat failed"));
+		}, 10000);
 		try {
 			await handle(job.data);
 			await boss.complete(queue, job.id);
 		} catch (e) {
 			await boss.fail(queue, job.id, { reason: "workflow failed" });
 			throw e;
+		} finally {
+			clearInterval(pulse);
 		}
 		return true;
 	}
