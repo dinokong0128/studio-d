@@ -96,6 +96,23 @@ export async function author(
 		}
 		return authorSheet.parse({ units, lines, draft: selected, attempts });
 	}
+	async function correctDay(
+		unit: string,
+		current: number | null,
+		{ day, reason }: { day: number; reason: string },
+	) {
+		if (day === current) throw new PlannerConflict("Unchanged day");
+		// Correct the interval against the stamp after inserting its immutable anchor.
+		const moment = uuid();
+		await k.anchor(moment, moment, `Day ${day}`, day, "exact");
+		const [next] =
+			await tx`select planner_epoch::text epoch from project where id=${s.project}`;
+		await p.correct(unit, next.epoch, reason, {
+			kind: "time",
+			start: moment,
+			end: moment,
+		});
+	}
 	async function save(change: AuthorCommand["change"]) {
 		if (!write) throw new PlannerConflict();
 		const { unit } = change;
@@ -155,6 +172,8 @@ export async function author(
 						unit,
 					]);
 				}
+			} else if (change.correction && d) {
+				await correctDay(unit, d.day, change.correction);
 			}
 			return { unit };
 		}
@@ -183,26 +202,9 @@ export async function author(
 						"Owner reviewed text",
 					);
 				break;
-			case "time": {
-				if (change.day === d.day) throw new PlannerConflict("Unchanged day");
-				// Correct the interval against the stamp after inserting its immutable anchor.
-				const moment = uuid();
-				await k.anchor(
-					moment,
-					moment,
-					`Day ${change.day}`,
-					change.day,
-					"exact",
-				);
-				const [next] =
-					await tx`select planner_epoch::text epoch from project where id=${s.project}`;
-				await p.correct(unit, next.epoch, change.reason, {
-					kind: "time",
-					start: moment,
-					end: moment,
-				});
+			case "time":
+				await correctDay(unit, d.day, change);
 				break;
-			}
 			case "work":
 				await p.observe(unit, {
 					axis: "work",
