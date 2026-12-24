@@ -49,6 +49,9 @@ export async function server(
 			return planning(g, project);
 		};
 		const tracked = writes();
+		// PostgreSQL ignores the letter case of a UUID, so tracking must too.
+		const key = (project: string, command: string) =>
+			`${project}/${command}`.toLowerCase();
 		app.setErrorHandler((error, _, reply) => {
 			if (
 				error instanceof Error &&
@@ -97,7 +100,7 @@ export async function server(
 			(req) => {
 				const { project, command } = req.body;
 				return access(req.headers.authorization, project).settle(() =>
-					tracked.finish(`${project}/${command}`),
+					tracked.finish(key(project, command)),
 				);
 			},
 		);
@@ -107,7 +110,7 @@ export async function server(
 			(req) => {
 				const { project, command } = req.body;
 				const plan = access(req.headers.authorization, project);
-				return tracked.run(command && `${project}/${command}`, () =>
+				return tracked.run(command && key(project, command), () =>
 					plan.edit(req.body),
 				);
 			},
@@ -132,7 +135,7 @@ export async function server(
 			(req) => {
 				const { project, command } = req.body;
 				const plan = access(req.headers.authorization, project);
-				return tracked.run(`${project}/${command}`, () => plan.move(req.body));
+				return tracked.run(key(project, command), () => plan.move(req.body));
 			},
 		);
 	}
