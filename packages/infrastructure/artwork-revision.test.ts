@@ -20,6 +20,11 @@ async function setupRun(
 	lab: Laboratory = {},
 	mode?: "damage" | "three" | "dependent",
 ) {
+	// Close the queue even if a later schema cleanup hook fails.
+	let close: (() => Promise<void>) | undefined;
+	t.after(async () => {
+		await close?.();
+	});
 	const f = await tideglass(t, true);
 	const { s, root, setup, revision, run, shot, independent } = f;
 	const specs = [shot, independent];
@@ -77,7 +82,7 @@ async function setupRun(
 			},
 		},
 	);
-	t.after(() => api.close());
+	close = api.close;
 	const { run: key } = await api.start(uuid(), revision, steps);
 	const read = () => api.inspect(key);
 	const act = async (input: unknown) =>
@@ -367,4 +372,271 @@ test("correction needs allowance", async (t) => {
 	await f.grant([f.a], { corrections: 0 });
 	await f.drain();
 	await assert.rejects(f.correct(), /Conflict/);
+});
+test("only one correction and exact original reselection", async (t) => {
+	const f = await setupRun(t, { fault: () => "defect" });
+	await f.grant();
+	await f.drain();
+	await f.correct();
+	await f.drain();
+	await assert.rejects(f.correct(1), /Conflict/);
+	const select = (c: unknown) => f.act({ kind: "select", choices: [c] });
+	await select(await f.choice(0, 1));
+	const old = await f.choice();
+	await assert.rejects(select({ ...old, waiver: seal([]) }));
+	await select(old);
+	await f.act({ kind: "select", choices: [{ context: f.b, exclude: true }] });
+	await f.act({ kind: "archive" });
+	assert.equal(f.calls.length, 2);
+	assert.deepEqual((await f.step()).selected, old);
+});
+test("selected revoked reference can be excluded without losing independent work", async (t) => {
+	const f = await setupRun(t);
+	await f.grant([f.a, f.b]);
+	await f.drain();
+	await f.act({
+		kind: "select",
+		choices: [await f.choice(), await f.choice(1)],
+	});
+	await f.revoke();
+	await assert.rejects(f.act({ kind: "archive" }), /Stale selection/);
+	await f.act({ kind: "select", choices: [{ context: f.a, exclude: true }] });
+	await f.act({ kind: "archive" });
+	assert.equal((await f.read()).state.control, "completed");
+	assert.equal(f.calls.length, 2);
+	await assert.rejects(f.act({ kind: "reopen" }));
+});
+test("changing prerequisite invalidates dependent selection and prevents reuse", async (t) => {
+	const f = await setupRun(
+		t,
+		{ fault: (_, n) => (n === 1 ? "defect" : undefined) },
+		"dependent",
+	);
+	await f.grant([f.a, f.b]);
+	await f.drain();
+	await f.correct();
+	await f.drain();
+	const select = (...choices: unknown[]) => f.act({ kind: "select", choices });
+	await select(await f.choice(0, 1));
+	await f.drain();
+	const parent = await f.choice(1);
+	await select(parent);
+	await select(await f.choice());
+	await assert.rejects(f.act({ kind: "archive" }));
+	await assert.rejects(select(parent));
+	await f.retry(f.b);
+	await f.grant([f.a, f.b]);
+	await f.drain();
+	assert.equal(f.calls.length, 4);
+});
+test("replan repaired missing proposal preserves independent result", async (t) => {
+	const f = await setupRun(t, {}, "damage");
+	assert.equal((await f.step()).status, "blocked");
+	await f.grant([f.b]);
+	await f.drain();
+	const done = await f.step(1);
+	await writeFile(f.path, f.image);
+	await assert.rejects(f.grant([f.a, f.b]), /Incomplete scope/);
+	await f.retry();
+	assert.deepEqual(await f.step(1), done);
+	await f.grant([f.a, f.b]);
+	await f.drain();
+	assert.deepEqual(f.calls, [f.b, f.a]);
+});
+test("newly prepared reference replaces stale context under fresh plan", async (t) => {
+	const f = await setupRun(t);
+	await (await f.revoke())();
+	await f.grant();
+	await f.drain();
+	assert.equal(f.calls.length, 0);
+	const next = uuid();
+	await f.prepare(next);
+	await f.retry(f.a, next);
+	assert.equal(f.calls.length, 0);
+	await f.grant([next]);
+	await f.drain();
+	assert.deepEqual(f.calls, [next]);
+});
+for (const fault of ["refusal", "lost"] as const)
+	test(`plain grant never revives ${fault}, explicit retry preserves totals`, async (t) => {
+		let first = true;
+		const f = await setupRun(t, { fault: () => (first ? fault : undefined) });
+		await f.grant();
+		await f.drain();
+		first = false;
+		const old = await f.read(),
+			a = old.state.steps[0].attempts[0];
+		if (fault === "lost") {
+			await assert.rejects(f.retry());
+			await assert.rejects(
+				f.act({
+					kind: "reconcile",
+					attempt: a.id,
+					context: f.a,
+					decision: "chargeRecorded",
+					reason: "no receipt",
+				}),
+			);
+			await f.act({
+				kind: "reconcile",
+				attempt: a.id,
+				context: f.a,
+				decision: "chargeMaximum",
+				reason: "unknown",
+			});
+		}
+		await f.grant();
+		await f.drain();
+		assert.equal(f.calls.length, 1);
+		await f.retry();
+		const r = await f.read();
+		assert.ok(r.state.plan);
+		assert.notEqual(r.state.plan, old.state.plan);
+		assert.equal(r.state.grant, undefined);
+		await assert.rejects(f.grant([f.a], { plan: old.state.plan }));
+		await f.grant([f.a], { attempts: 1 });
+		await f.drain();
+		assert.equal(f.calls.length, 1);
+		if (fault === "lost") {
+			await f.grant([f.a], { cap: 19 });
+			await f.drain();
+			assert.equal(f.calls.length, 1);
+		}
+		await f.grant();
+		await f.drain();
+		assert.equal(f.calls.length, 2);
+		assert.equal((await f.read()).budget.spent, fault === "lost" ? 17 : 7);
+	});
+test("cancel restart is inert until explicit reopen and grant", async (t) => {
+	const f = await setupRun(t);
+	await f.grant();
+	const old = await f.read();
+	await f.act({ kind: "cancel" });
+	assert.equal((await f.start(uuid(), f.revision, f.steps)).run, f.key);
+	await assert.rejects(f.act({ kind: "resume" }));
+	await f.act({ kind: "reopen" });
+	await f.drain();
+	const r = await f.read();
+	assert.equal(r.state.control, "active");
+	assert.ok(r.state.plan);
+	assert.notEqual(r.state.plan, old.state.plan);
+	assert.equal(r.state.grant, undefined);
+	assert.equal(f.calls.length, 0);
+	await f.grant();
+	await f.drain();
+	assert.equal(f.calls.length, 1);
+});
+test("reopen requires current approval and binds its new event", async (t) => {
+	const f = await setupRun(t);
+	const restore = await f.revoke(true);
+	await assert.rejects(f.act({ kind: "reopen" }));
+	const event = await restore();
+	assert.equal((await f.start(uuid(), f.revision, f.steps)).run, f.key);
+	await f.act({ kind: "reopen" });
+	await f.drain();
+	const r = await f.read();
+	assert.equal(r.state.source?.event, event);
+	assert.ok(r.state.plan);
+	assert.equal(r.state.grant, undefined);
+	assert.equal(f.calls.length, 0);
+	// Reapproval does not silently rebind the old shot policy.
+	await assert.rejects(f.grant(), /Incomplete/);
+	await f.run(f.s, async (tx) => {
+		const repo = await manuscripts(tx, f.s),
+			k = await knowledge(tx, f.s, f.shot.continuity);
+		const pin = f.decisions[0];
+		const [claim] =
+			await tx`select artifact_id from revision where id=${pin.revision}`;
+		const proposal = await k.propose(
+			claim.artifact_id,
+			{
+				...f.statement,
+				evidence: f.revision,
+				value: shotRequirements(f.shot, event),
+			},
+			{ id: pin.revision, number: 1 },
+		);
+		await repo.recordDecision(proposal.id, "approve", null, "rebind", "claim");
+	});
+	const next = uuid();
+	await f.prepare(next);
+	await f.retry(f.a, next);
+	await f.grant([next]);
+	await f.drain();
+	assert.deepEqual(f.calls, [next]);
+});
+test("late result after supersession cannot populate replacement", async (t) => {
+	const f = await setupRun(t, {
+		async checkpoint(p) {
+			if (p !== "accepted") return;
+			await f.act({ kind: "cancel" });
+			const a = (await f.step()).attempts[0];
+			await f.act({
+				kind: "reconcile",
+				context: f.a,
+				attempt: a.id,
+				decision: "chargeMaximum",
+				reason: "no receipt",
+			});
+			await f.act({ kind: "reopen" });
+		},
+	});
+	await f.grant();
+	await f.drain();
+	const r = await f.read();
+	assert.equal(r.budget.spent, 10);
+	assert.equal(r.state.steps[0].attempts.length, 0);
+	assert.ok(
+		r.history.some((h) => h.kind === "late" && h.evidence.actual === 7),
+	);
+	assert.equal(f.calls.length, 1);
+});
+test("quick pause and resume before send cannot transfer admission", async (t) => {
+	const f = await setupRun(t, {
+		async checkpoint(p) {
+			if (p === "admission") {
+				await f.act({ kind: "pause" });
+				await f.act({ kind: "resume" });
+			}
+		},
+	});
+	await f.grant();
+	await f.next();
+	assert.equal(f.calls.length, 0);
+	assert.equal((await f.read()).budget.held, 0);
+});
+test("simultaneous prerequisite and parent changes cannot bypass invalidation", async (t) => {
+	const f = await setupRun(t, { fault: () => "defect" }, "dependent");
+	await f.grant([f.a, f.b]);
+	await f.drain();
+	await f.correct();
+	await f.drain();
+	const select = (...choices: unknown[]) => f.act({ kind: "select", choices });
+	await select(await f.choice());
+	await f.drain();
+	const c = await f.choice(1);
+	await f.act({
+		kind: "correct",
+		context: f.b,
+		candidate: c.candidate,
+		findings: c.waiver,
+	});
+	await f.drain();
+	await select(c);
+	await assert.rejects(select(await f.choice(0, 1), await f.choice(1, 1)));
+});
+test("new plan preserves an unrelated unresolved hold", async (t) => {
+	let lost = "";
+	const f = await setupRun(t, {
+		fault: (c) => (c === lost ? "lost" : "refusal"),
+	});
+	lost = f.a;
+	await f.grant([f.a, f.b]);
+	await f.drain();
+	await f.retry(f.b);
+	await assert.rejects(f.grant([f.b], { cap: 9 }));
+	await f.grant([f.b], { cap: 19 });
+	await f.drain();
+	assert.equal(f.calls.length, 2);
+	assert.equal((await f.read()).budget.held, 10);
 });

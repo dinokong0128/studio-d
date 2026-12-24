@@ -53,6 +53,10 @@ const choice = z.union([
 		waiver: z.string().length(64).optional(),
 	}),
 ]);
+const replacements = z
+	.array(z.strictObject({ context: id, next: id }))
+	.min(1)
+	.max(32);
 const command = z.discriminatedUnion("kind", [
 	z.strictObject({
 		kind: z.literal("correct"),
@@ -68,6 +72,11 @@ const command = z.discriminatedUnion("kind", [
 		reason: z.string().trim().min(1).max(512),
 	}),
 	z.strictObject({ kind: z.literal("recheck"), context: id, attempt: id }),
+	z.strictObject({ kind: z.literal("replan"), replacements }),
+	z.strictObject({
+		kind: z.literal("reopen"),
+		replacements: replacements.optional(),
+	}),
 	z.strictObject({ kind: z.literal("scope"), steps: plan }),
 	z.strictObject({ kind: z.literal("grant"), grant }),
 	z.strictObject({
@@ -85,6 +94,7 @@ type Attempt = {
 	actual?: number;
 	receipt?: string;
 	interrupted?: boolean;
+	invalidated?: boolean;
 	rechecking?: boolean;
 	acknowledged?: string;
 	accounted?: number;
@@ -104,6 +114,7 @@ type Attempt = {
 	qa?: ReturnType<typeof review>;
 };
 type Step = Intent & {
+	prior?: number;
 	shot?: string;
 	manifest?: string;
 	proposal?: ReturnType<typeof propose>;
@@ -134,6 +145,7 @@ type Step = Intent & {
 type State = {
 	control: "active" | "paused" | "cancelled" | "completed";
 	steps: Step[];
+	retired?: Attempt[];
 	plan?: string;
 	source?: { revision: string; event: string; hash: string; spans: string[] };
 	package?: unknown;
@@ -189,8 +201,14 @@ async function clock(tx: Tx) {
 		await tx`select planner_epoch, floor(extract(epoch from clock_timestamp())*1000)::bigint now from project`;
 	return { now: Number(row.now), epoch: String(row.planner_epoch) };
 }
+function attempts(state: State) {
+	return [...(state.retired ?? []), ...state.steps.flatMap((x) => x.attempts)];
+}
+function used(x: Step) {
+	return (x.prior ?? 0) + x.attempts.length;
+}
 function total(state: State) {
-	const all = state.steps.flatMap((x) => x.attempts);
+	const all = attempts(state);
 	return {
 		held: all.reduce((n, x) => n + x.held, 0),
 		spent: all.reduce((n, x) => n + (x.actual ?? x.accounted ?? 0), 0),
@@ -204,6 +222,36 @@ function find(r: Art, context: string) {
 	const step = r.state.steps.find((x) => x.context === context);
 	requireThat(step);
 	return step;
+}
+// A parent rendered against a different prerequisite cannot be reused.
+// Clear the transitive selections, but keep the exact attempts as evidence.
+function invalidateDependents(s: State, roots: string[]) {
+	const affected = new Set(roots);
+	const invalidated = new Set<string>();
+	for (const key of affected) {
+		for (const x of s.steps) {
+			if (!x.requires.includes(key) || invalidated.has(x.context)) continue;
+			affected.add(x.context);
+			invalidated.add(x.context);
+			if (!x.correction && (x.status === "claimed" || x.status === "ready")) {
+				x.epoch++;
+				x.generation++;
+				x.status = "waiting";
+				delete x.delivery;
+				delete x.claim;
+			}
+			for (const a of x.attempts) a.invalidated = true;
+			if (
+				x.status === "selected" ||
+				x.status === "review" ||
+				x.status === "blocked" ||
+				(x.correction && ["waiting", "ready", "claimed"].includes(x.status))
+			) {
+				delete x.selected;
+				block(x, "prerequisite changed");
+			}
+		}
+	}
 }
 function block(step: Step, reason: string) {
 	step.status = "blocked";
@@ -244,7 +292,7 @@ function exact(r: Art, x: Step, p: Awaited<ReturnType<typeof preview>>) {
 	return (
 		p.status === "ready" &&
 		p.source.revision === r.revision_id &&
-		p.source.event === r.event_id &&
+		p.source.event === (r.state.source?.event ?? r.event_id) &&
 		p.assignment.manifest === x.manifest &&
 		p.shot === x.shot
 	);
@@ -353,6 +401,91 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				);
 		}
 	}
+	// Refresh only explicitly replaced steps. The original approval remains
+	// the immutable run identity. The current plan pins its own approval.
+	async function prepareRevision(
+		tx: Tx,
+		r: Art,
+		key: string,
+		input: Extract<z.infer<typeof command>, { kind: "reopen" | "replan" }>,
+	) {
+		const s = r.state;
+		const [active] =
+			await tx`select event_id,encode(content_hash,'hex') hash from effective_revision where revision_id=${r.revision_id} and decision='approve'`;
+		requireThat(active, "Stale manuscript");
+		const changed = active.event_id !== (s.source?.event ?? r.event_id);
+		const reopen = input.kind === "reopen";
+		requireThat(
+			reopen
+				? s.control === "cancelled" || changed
+				: !changed && s.control === "active" && s.plan,
+		);
+		const mapping = new Map(
+			input.replacements?.map((c) => [c.context, c.next]),
+		);
+		requireThat(mapping.size === (input.replacements?.length ?? 0));
+		for (const context of mapping.keys()) find(r, context);
+		const updates = new Map<string, Step>();
+		for (const x of s.steps) {
+			if (!reopen && !mapping.has(x.context)) continue;
+			if (
+				reopen &&
+				!changed &&
+				!mapping.has(x.context) &&
+				["selected", "review", "excluded", "stored"].includes(x.status)
+			)
+				continue;
+			requireThat(!["unknown", "admitted"].includes(x.status));
+			if (!reopen)
+				requireThat(x.status === "blocked" || x.status === "excluded");
+			const next = mapping.get(x.context) ?? x.context;
+			if (next !== x.context) {
+				const [old] =
+					await tx`select manifest->'shot'->>'id' shot from shot_attempt where id=${x.context}`;
+				const [pin] =
+					await tx`select manifest->'shot'->>'id' shot from shot_attempt where id=${next}`;
+				requireThat(old?.shot && old.shot === pin?.shot, "Different shot");
+			}
+			const fresh: Step = {
+				context: next,
+				route: x.route,
+				omit: x.omit,
+				requires: x.requires,
+				status: "planned",
+				epoch: x.epoch + 1,
+				generation: x.generation + 1,
+				after: 0,
+				until: 0,
+				attempts: [],
+				prior: used(x),
+				corrections: x.corrections,
+			};
+			const p = await preview(tx, session, fresh, r.id, key);
+			if (p.status === "blocked") {
+				requireThat(reopen, p.error);
+				block(fresh, p.error);
+			} else {
+				requireThat(
+					p.source.revision === r.revision_id &&
+						p.source.event === active.event_id &&
+						supportsReview(x.route, p.prepared.images.length),
+				);
+				fresh.shot = p.shot;
+				fresh.manifest = p.assignment.manifest;
+				fresh.proposal = propose(p);
+			}
+			updates.set(x.context, fresh);
+		}
+		const spans =
+			await tx`select id from source_span where revision_id=${r.revision_id} order by paragraph,start_point,id limit 32`;
+		const source = {
+			revision: r.revision_id,
+			event: String(active.event_id),
+			hash: String(active.hash),
+			spans: spans.map((x) => String(x.id)),
+		};
+		return { updates, mapping, source, epoch: (await clock(tx)).epoch };
+	}
 	async function proposePlan(run: string, cause: string) {
 		const snapshot = await transaction(false, async (tx) => {
 			const r = await load(tx, run);
@@ -362,13 +495,13 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			if (trigger?.cause !== cause) return;
 			const { epoch } = await clock(tx);
 			const [source] =
-				await tx`select encode(content_hash,'hex') hash from effective_revision where revision_id=${r.revision_id} and event_id=${r.event_id} and decision='approve'`;
+				await tx`select encode(content_hash,'hex') hash from effective_revision where revision_id=${r.revision_id} and event_id=${r.state.source?.event ?? r.event_id} and decision='approve'`;
 			requireThat(source, "Stale manuscript");
 			const spans =
 				await tx`select id from source_span where revision_id=${r.revision_id} order by paragraph,start_point,id limit 32`;
 			r.state.source = {
 				revision: r.revision_id,
-				event: r.event_id,
+				event: r.state.source?.event ?? r.event_id,
 				hash: source.hash,
 				spans: spans.map((x) => x.id),
 			};
@@ -379,7 +512,8 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					continue;
 				}
 				requireThat(
-					p.source.revision === r.revision_id && p.source.event === r.event_id,
+					p.source.revision === r.revision_id &&
+						p.source.event === (r.state.source?.event ?? r.event_id),
 					"Foreign manuscript",
 				);
 				requireThat(
@@ -412,6 +546,17 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 		raw: unknown,
 	) {
 		const input = command.parse(raw);
+		const revision =
+			input.kind === "replan" || input.kind === "reopen"
+				? await transaction(false, async (tx) => {
+						if (
+							(await tx`select from artwork_receipt where command=${key}`)
+								.length
+						)
+							return;
+						return prepareRevision(tx, await load(tx, run), key, input);
+					})
+				: undefined;
 		const validation =
 			input.kind === "correct" ||
 			input.kind === "recheck" ||
@@ -452,10 +597,57 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				(!validation || validation.epoch === (await clock(tx)).epoch) &&
 					version === r.version &&
 					s.control !== "completed" &&
-					(s.control !== "cancelled" || input.kind === "reconcile"),
+					(s.control !== "cancelled" ||
+						input.kind === "reconcile" ||
+						input.kind === "reopen"),
 			);
 			const { now } = await clock(tx);
-			if (input.kind === "reconcile") {
+			if (input.kind === "reopen" || input.kind === "replan") {
+				requireThat(
+					revision && revision.epoch === (await clock(tx)).epoch,
+					"Replan",
+				);
+				const { updates, mapping, source } = revision;
+				const superseded = structuredClone(
+					s.steps.filter((x) => updates.has(x.context)),
+				);
+				invalidateDependents(s, [...updates.keys()]);
+				s.retired = [
+					...(s.retired ?? []),
+					...superseded.flatMap((x) => x.attempts),
+				];
+				s.steps = s.steps.map((old) => {
+					const x = updates.get(old.context) ?? old;
+					if (
+						!updates.has(old.context) &&
+						["ready", "claimed"].includes(x.status)
+					) {
+						x.epoch++;
+						x.generation++;
+						x.status = "waiting";
+						delete x.delivery;
+						delete x.claim;
+					}
+					x.requires = x.requires.map((c) => mapping.get(c) ?? c);
+					return x;
+				});
+				graph(s.steps);
+				const shots = s.steps.flatMap((x) => (x.shot ? [x.shot] : []));
+				requireThat(new Set(shots).size === shots.length, "Duplicate shot");
+				s.source = source;
+				s.control = "active";
+				delete s.grant;
+				delete s.grantKey;
+				s.plan = seal([r.id, key, source, s.steps]);
+				await save(tx, r, key, input.kind, {
+					input,
+					superseded,
+					plan: s.plan,
+					source,
+					steps: s.steps,
+				});
+				return r;
+			} else if (input.kind === "reconcile") {
 				// A caller cannot supply a cost. Use the sealed late receipt or
 				// conservatively account the whole reservation.
 				const x = find(r, input.context),
@@ -466,9 +658,9 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						a.status === "unknown" &&
 						a.held > 0,
 				);
+				const [late] =
+					await tx`select evidence from artwork_history where run=${run} and cause=${a.id} and kind='late' and evidence->>'context'=${x.context}`;
 				if (input.decision === "chargeRecorded") {
-					const [late] =
-						await tx`select evidence from artwork_history where run=${run} and cause=${a.id} and kind='late' and evidence->>'context'=${x.context}`;
 					requireThat(
 						late?.evidence.receipt &&
 							Number.isSafeInteger(late.evidence.actual) &&
@@ -476,7 +668,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					);
 					a.actual = late.evidence.actual;
 					a.receipt = late.evidence.receipt;
-				} else a.accounted = a.held;
+				} else {
+					requireThat(!late?.evidence.receipt, "Use recorded charge");
+					a.accounted = a.held;
+				}
 				a.held = 0;
 				a.status = "closed";
 				block(
@@ -526,7 +721,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					s.control === "active" && (input.kind === "scope" || s.plan),
 				);
 				if (input.kind === "scope") {
-					requireThat(!s.grant);
+					requireThat(!s.grant && (!s.retired || !s.steps.length));
 					s.steps = scopeSteps(input.steps);
 					delete s.plan;
 					await send(tx, {
@@ -542,9 +737,9 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					// An owner-approved successor explicitly covers the cumulative scope.
 					// Never replenish spend, holds, attempt counts or correction allowances.
 					const budget = total(s);
-					const overruns = s.steps
-						.flatMap((x) => x.attempts)
-						.filter((a) => !a.acknowledged && (a.actual ?? 0) > 10);
+					const overruns = attempts(s).filter(
+						(a) => !a.acknowledged && (a.actual ?? 0) > 10,
+					);
 					const ack = g.acknowledge ?? [];
 					requireThat(
 						ack.length === overruns.length &&
@@ -572,10 +767,11 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						if (
 							x.status === "planned" ||
 							(x.status === "blocked" &&
+								!previous?.invalidated &&
 								(!previous ||
 									previous.status === "rejected" ||
 									(previous.status === "verified" && x.corrections > 0)) &&
-								x.attempts.length < g.attempts &&
+								used(x) < g.attempts &&
 								x.corrections <= g.corrections)
 						) {
 							x.status = "waiting";
@@ -590,6 +786,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					requireThat(
 						x.status === "review" &&
 							base?.status === "verified" &&
+							!base.invalidated &&
 							base.candidate?.id === input.candidate &&
 							base.qa?.findings.length &&
 							seal(base.qa) === input.findings &&
@@ -597,7 +794,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							s.grant &&
 							x.corrections === 0 &&
 							s.grant.corrections === 1 &&
-							x.attempts.length < s.grant.attempts,
+							used(x) < s.grant.attempts,
 					);
 					await verifyBytes(tx, r, base);
 					x.corrections = 1;
@@ -614,6 +811,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						x.status === "blocked" &&
 							a?.id === input.attempt &&
 							a.status === "quarantined" &&
+							!a.invalidated &&
 							a.receipt &&
 							a.candidate,
 					);
@@ -625,20 +823,32 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					await queueReview(tx, r, x, a);
 				} else if (input.kind === "select") {
 					requireThat(s.grant);
+					requireThat(
+						new Set(input.choices.map((c) => c.context)).size ===
+							input.choices.length,
+					);
+					const changed = input.choices.filter((c) => {
+						const old = find(r, c.context).selected;
+						return old && seal(old) !== seal(c);
+					});
+					invalidateDependents(
+						s,
+						changed.map((c) => c.context),
+					);
 					for (const c of input.choices) {
 						const x = find(r, c.context);
-						requireThat(
-							!x.selected &&
-								!["admitted", "unknown", "stored"].includes(x.status),
-						);
+						requireThat(!["admitted", "unknown", "stored"].includes(x.status));
 						if ("exclude" in c) x.status = "excluded";
 						else {
 							const a = x.attempts.find((a) => a.candidate?.id === c.candidate);
 							requireThat(
 								// A failed correction does not revoke an earlier verified candidate.
 								(x.status === "review" ||
+									x.status === "selected" ||
+									x.status === "excluded" ||
 									(x.status === "blocked" && x.corrections > 0)) &&
 									a?.status === "verified" &&
+									!a.invalidated &&
 									a.qa &&
 									a.candidate?.digest === c.digest,
 							);
@@ -750,8 +960,9 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 	async function reviewOnce(run: string, context: string, delivery?: Ticket) {
 		const snapshot = await transaction(false, async (tx) => {
 			const r = await load(tx, run),
-				x = find(r, context),
-				a = last(x);
+				x = r.state.steps.find((step) => step.context === context);
+			if (!x) return;
+			const a = last(x);
 			if (r.state.control === "paused") return;
 			if (!a || x.status !== "stored" || a.status !== "stored" || !a.candidate)
 				return;
@@ -770,7 +981,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							p,
 							a.candidate,
 							await verifyBytes(tx, r, a),
-							lab.fault?.(context, x.attempts.length) === "defect",
+							lab.fault?.(context, used(x)) === "defect",
 						)
 					: null;
 			return { qa, epoch, attempt: a.id };
@@ -779,13 +990,15 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 		await lab.checkpoint?.("reviewed", context);
 		return transaction(true, async (tx) => {
 			const r = await load(tx, run),
-				x = find(r, context),
-				a = last(x);
+				x = r.state.steps.find((step) => step.context === context);
+			if (!x) return;
+			const a = last(x);
 			if (r.state.control === "paused") return;
 			if (!a || x.status !== "stored" || a.id !== snapshot.attempt) return;
 			const { epoch, now } = await clock(tx);
 			if (epoch !== snapshot.epoch) return true;
 			if (
+				a.invalidated ||
 				!snapshot.qa ||
 				r.state.control !== "active" ||
 				(!a.rechecking && !authorized(r, x, now))
@@ -814,7 +1027,8 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 		}
 		const claim = await transaction(true, async (tx) => {
 			const r = await load(tx, run),
-				x = find(r, context);
+				x = r.state.steps.find((step) => step.context === context);
+			if (!x) return;
 			const { now } = await clock(tx);
 			if (
 				x.generation !== generation ||
@@ -927,7 +1141,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				else if (p.status !== "ready" || !exact(r, x, p))
 					block(x, p.status === "blocked" ? p.error : "stale");
 				else if (
-					x.attempts.length >= g.attempts ||
+					used(x) >= g.attempts ||
 					budget.frozen ||
 					budget.held + budget.spent + 10 > g.cap
 				)
@@ -961,7 +1175,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						correction,
 						fence,
 					});
-					return { payload, n: x.attempts.length, prepared: p.prepared };
+					return { payload, n: used(x), prepared: p.prepared };
 				}
 				await save(tx, r, attempt, "denied", { context, reason: x.reason });
 			});
@@ -979,6 +1193,8 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					x.until > time.now &&
 					x.status === "admitted" &&
 					last(x)?.id === attempt &&
+					!last(x)?.invalidated &&
+					!last(x)?.interrupted &&
 					authorized(r, x, time.now)
 				);
 			});
@@ -1024,12 +1240,13 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					: null;
 			// Persist the known outcome before doing fresh I/O. Only the
 			// separately fenced review may promote it after exact re-resolution.
-			await transaction(true, async (tx) => {
+			const reviewable = await transaction(true, async (tx) => {
 				const r = await load(tx, run),
-					x = find(r, context),
-					a = last(x);
+					x = r.state.steps.find((step) => step.context === context),
+					a = x && last(x);
 				const time = await clock(tx);
 				if (
+					!x ||
 					!a ||
 					a.id !== attempt ||
 					a.status !== "admitted" ||
@@ -1063,14 +1280,17 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					if (bytes) {
 						a.candidate = { id: uuid(), revision: uuid(), digest: sha(bytes) };
 					}
-					if (bytes && (a.interrupted || !authorized(r, x, time.now))) {
+					if (
+						bytes &&
+						(a.invalidated || a.interrupted || !authorized(r, x, time.now))
+					) {
 						a.status = "quarantined";
 						block(x, "stale result");
 					} else if (fault === "technical") {
 						a.status = "rejected";
 						if (a.interrupted || !authorized(r, x, time.now))
 							block(x, "authority");
-						else if (x.attempts.length < (r.state.grant?.attempts ?? 0))
+						else if (used(x) < (r.state.grant?.attempts ?? 0))
 							await dispatch(tx, r, x, 2);
 						else block(x, "exhausted");
 					} else if (fault === "refusal") {
@@ -1088,9 +1308,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					status: x.status,
 				});
 				if (bytes) await verifyBytes(tx, r, a);
+				return x.status === "stored";
 			});
 			await lab.checkpoint?.("commit", context);
-			if (fault !== "storage") await finish(run, context);
+			if (reviewable && fault !== "storage") await finish(run, context);
 		} finally {
 			clearInterval(pulse);
 			await pending;

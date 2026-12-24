@@ -50,9 +50,23 @@ export function artworkGateway(
 			budget: r.budget,
 			grant: r.state.grant,
 			grantKey: r.state.grantKey,
+			unacknowledgedOverruns: [
+				...(r.state.retired ?? []),
+				...r.state.steps.flatMap((x) => x.attempts),
+			]
+				.filter((a) => !a.acknowledged && (a.actual ?? 0) > 10)
+				.map((a) => ({ attempt: a.id, actual: a.actual })),
+			lateReceipts: r.history
+				.filter((h) => h.kind === "late" && h.evidence.receipt)
+				.map((h) => ({
+					attempt: h.cause,
+					receipt: h.evidence.receipt,
+					actual: h.evidence.actual,
+				})),
 			steps: r.state.steps.map((x) => ({
 				context: x.context,
 				proposal: x.proposal,
+				priorAttempts: x.prior ?? 0,
 				manifest: x.manifest,
 				requires: x.requires,
 				route: x.route,
