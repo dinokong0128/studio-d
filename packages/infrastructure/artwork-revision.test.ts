@@ -1119,7 +1119,15 @@ test("unrelated queued work waits for the replacement grant", async (t) => {
 	once = false;
 	const i = (await f.step()).status === "blocked" ? 0 : 1;
 	const retry = i === 0 ? f.a : f.b;
-	await f.retry(retry);
+	await f.act({
+		kind: "replan",
+		replacements: [{ context: retry, next: retry }],
+	});
+	// Inspect the fence before draining. A later authority check could mask a stale job.
+	const queued = await f.step(1 - i);
+	assert.equal(queued.status, "waiting");
+	assert.equal(queued.delivery, undefined);
+	await f.drain();
 	assert.equal(f.calls.length, 1);
 	await f.grant([f.a, f.b]);
 	await f.drain();
