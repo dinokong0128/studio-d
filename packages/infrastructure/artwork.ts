@@ -117,6 +117,7 @@ type Attempt = {
 type Step = Intent & {
 	prior?: number;
 	refreshes?: number;
+	retained?: boolean;
 	shot?: string;
 	manifest?: string;
 	proposal?: ReturnType<typeof propose>;
@@ -457,16 +458,18 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 		requireThat(mapping.size === (input.replacements?.length ?? 0));
 		for (const context of mapping.keys()) find(r, context);
 		const updates = new Map<string, Step>();
+		const plannedShots = new Set<string>();
 		for (const x of s.steps) {
 			if (!reopen && !mapping.has(x.context)) continue;
+			requireThat(!["unknown", "admitted"].includes(x.status));
 			if (
 				reopen &&
 				!changed &&
 				!mapping.has(x.context) &&
-				["selected", "review", "excluded", "stored"].includes(x.status)
+				(["selected", "review", "excluded"].includes(x.status) ||
+					x.attempts.some((a) => a.candidate && !a.invalidated))
 			)
 				continue;
-			requireThat(!["unknown", "admitted"].includes(x.status));
 			if (!reopen)
 				requireThat(x.status === "blocked" || x.status === "excluded");
 			const next = mapping.get(x.context) ?? x.context;
@@ -491,16 +494,38 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				prior: used(x),
 				corrections: x.corrections,
 			};
-			const p = await preview(tx, session, fresh, r.id, key);
+			const p = await preview(tx, session, fresh, r.id, key).catch(
+				(error: unknown) => {
+					// Only a known missing pin is a shot-level failure. Database and
+					// authorization failures still abort the command.
+					if (
+						reopen &&
+						error instanceof Error &&
+						["Unavailable attempt", "Unavailable context"].includes(
+							error.message,
+						)
+					)
+						return { status: "blocked" as const, error: "Unavailable context" };
+					throw error;
+				},
+			);
 			if (p.status === "blocked") {
 				requireThat(reopen, p.error);
 				block(fresh, p.error);
+			} else if (
+				p.source.revision !== r.revision_id ||
+				p.source.event !== active.event_id
+			) {
+				requireThat(reopen, "Foreign manuscript");
+				block(fresh, "Foreign manuscript");
+			} else if (!supportsReview(x.route, p.prepared.images.length)) {
+				requireThat(reopen, "review capacity");
+				block(fresh, "review capacity");
+			} else if (plannedShots.has(p.shot)) {
+				requireThat(reopen, "Duplicate shot");
+				block(fresh, "Duplicate shot");
 			} else {
-				requireThat(
-					p.source.revision === r.revision_id &&
-						p.source.event === active.event_id &&
-						supportsReview(x.route, p.prepared.images.length),
-				);
+				plannedShots.add(p.shot);
 				fresh.shot = p.shot;
 				fresh.manifest = p.assignment.manifest;
 				fresh.proposal = propose(p);
@@ -649,6 +674,24 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				];
 				s.steps = s.steps.map((old) => {
 					const x = updates.get(old.context) ?? old;
+					// Reopening must not revive a pending edit or spend again to
+					// recover a paid image. Require a fresh review or explicit replan.
+					if (
+						input.kind === "reopen" &&
+						!updates.has(old.context) &&
+						!["selected", "review", "excluded"].includes(x.status) &&
+						x.attempts.some((a) => a.candidate && !a.invalidated)
+					) {
+						const paid = last(x);
+						if (paid?.status === "stored") paid.status = "quarantined";
+						x.retained = true;
+						delete x.correction;
+						x.epoch++;
+						x.generation++;
+						delete x.claim;
+						delete x.delivery;
+						block(x, "paid image retained");
+					}
 					if (
 						!updates.has(old.context) &&
 						["ready", "claimed"].includes(x.status)
@@ -770,7 +813,9 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					s.control === "active" && (input.kind === "scope" || s.plan),
 				);
 				if (input.kind === "scope") {
-					requireThat(!s.grant && (!s.retired || !s.steps.length));
+					requireThat(attempts(s).length === 0);
+					delete s.grant;
+					delete s.grantKey;
 					s.steps = scopeSteps(input.steps);
 					delete s.plan;
 					await send(tx, {
@@ -821,6 +866,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						if (
 							x.status === "planned" ||
 							(x.status === "blocked" &&
+								!x.retained &&
 								!previous?.invalidated &&
 								(!previous ||
 									previous.status === "rejected" ||

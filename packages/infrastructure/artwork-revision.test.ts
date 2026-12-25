@@ -18,7 +18,7 @@ after(async () => {
 async function setupRun(
 	t: TestContext,
 	lab: Laboratory = {},
-	mode?: "damage" | "three" | "dependent",
+	mode?: "capacity" | "damage" | "three" | "dependent",
 ) {
 	// Close the queue even if a later schema cleanup hook fails.
 	let close: (() => Promise<void>) | undefined;
@@ -28,13 +28,44 @@ async function setupRun(
 	const f = await tideglass(t, true);
 	const { s, root, setup, revision, run, shot, independent } = f;
 	const specs = [shot, independent];
-	if (mode === "three") {
+	if (mode === "three" || mode === "capacity") {
 		const third = { ...independent, id: uuid() };
-		specs.push(third);
+		if (mode === "capacity") {
+			Object.assign(third, {
+				...shot,
+				id: third.id,
+				needs: [...shot.needs],
+				budget: 20000,
+			});
+			specs[0] = third;
+		} else specs.push(third);
 		await run(s, async (tx) => {
 			const k = await knowledge(tx, s, shot.continuity),
 				repo = await manuscripts(tx, s),
 				claim = uuid();
+			if (mode === "capacity")
+				for (let i = 1; i < 5; i++) {
+					const id = uuid(),
+						predicate = "prop" + i;
+					await k.identify(id, {
+						subject: { entity: f.entity },
+						predicate,
+						object: null,
+						unit: null,
+					});
+					const prop = await k.propose(
+						id,
+						{ ...f.statement, value: f.reference },
+						null,
+					);
+					await repo.recordDecision(prop.id, "approve", null, "prop", "claim");
+					third.needs.push({
+						entity: f.entity,
+						predicate,
+						kind: "reference",
+						required: true,
+					});
+				}
 			await k.identify(claim, {
 				subject: { unit: shot.unit },
 				unit: shot.unit,
@@ -829,4 +860,282 @@ test("persistent edits stop automatic retries and a fresh grant restores an unse
 	await f.drain();
 	assert.equal((await f.step()).status, "review");
 	assert.equal(f.calls.length, 1);
+});
+test("unknown blocks reopen and cancelled commands", async (t) => {
+	const f = await setupRun(t, { fault: () => "lost" });
+	await f.grant();
+	await f.drain();
+	await f.act({ kind: "cancel" });
+	await assert.rejects(f.act({ kind: "pause" }));
+	await assert.rejects(f.act({ kind: "reopen" }));
+	assert.equal((await f.read()).budget.held, 10);
+});
+test("completed run stays closed across manuscript reapproval", async (t) => {
+	const f = await setupRun(t);
+	await f.grant();
+	await f.drain();
+	await f.act({
+		kind: "select",
+		choices: [await f.choice(), { context: f.b, exclude: true }],
+	});
+	await f.act({ kind: "archive" });
+	await (await f.revoke(true))();
+	await assert.rejects(f.act({ kind: "reopen" }));
+	assert.equal((await f.read()).state.control, "completed");
+});
+test("finished work cannot be replanned and a replacement must match the shot", async (t) => {
+	const f = await setupRun(t);
+	await f.act({ kind: "scope", steps: [f.steps[0]] });
+	await f.drain();
+	await f.grant();
+	await f.drain();
+	await assert.rejects(f.retry());
+	await f.act({ kind: "select", choices: [await f.choice()] });
+	await assert.rejects(f.retry());
+	await f.act({ kind: "select", choices: [{ context: f.a, exclude: true }] });
+	const other = uuid();
+	await f.prepare(other, f.independent);
+	await assert.rejects(f.retry(f.a, other), /Different shot/);
+});
+test("correction counts survive replacing an excluded shot", async (t) => {
+	const f = await setupRun(t, { fault: () => "defect" });
+	await f.grant();
+	await f.drain();
+	await f.correct();
+	await f.drain();
+	await f.act({ kind: "select", choices: [{ context: f.a, exclude: true }] });
+	await f.retry();
+	await f.grant();
+	await f.drain();
+	await assert.rejects(f.correct());
+	assert.equal(f.calls.length, 3);
+});
+test("replacing a prerequisite on reopen invalidates every descendant", async (t) => {
+	const f = await setupRun(t, {}, "three");
+	const steps = f.steps;
+	steps[1].requires = [f.a];
+	steps[2].requires = [f.b];
+	await f.act({ kind: "scope", steps });
+	await f.drain();
+	await f.grant(steps.map((x) => x.context));
+	for (let i = 0; i < 3; i++) {
+		await f.drain();
+		await f.act({ kind: "select", choices: [await f.choice(i)] });
+	}
+	const next = uuid();
+	await f.prepare(next);
+	await f.act({ kind: "cancel" });
+	await f.act({ kind: "reopen", replacements: [{ context: f.a, next }] });
+	assert.deepEqual(
+		(await f.read()).state.steps.map((x) => x.status),
+		["planned", "blocked", "blocked"],
+	);
+	assert.equal(f.calls.length, 3);
+});
+test("grant cannot revive cleared correction", async (t) => {
+	const f = await setupRun(t, { fault: () => "defect" }, "dependent");
+	await f.grant([f.a, f.b]);
+	await f.drain();
+	await f.correct();
+	await f.drain();
+	await f.act({ kind: "select", choices: [await f.choice(0, 1)] });
+	await f.drain();
+	const base = await f.choice(1);
+	await f.act({
+		kind: "correct",
+		context: f.b,
+		candidate: base.candidate,
+		findings: base.waiver,
+	});
+	await f.drain();
+	await f.act({ kind: "select", choices: [await f.choice()] });
+	await f.grant([f.a, f.b]);
+	await f.drain();
+	assert.equal((await f.step(1)).status, "blocked");
+	await assert.rejects(
+		f.act({ kind: "select", choices: [await f.choice(1, 1)] }),
+	);
+	assert.equal(f.calls.length, 4);
+});
+for (const phase of ["stored", "quarantined", "requested", "refused"])
+	test(`paid image survives cancel and reopen when ${phase}`, async (t) => {
+		const f = await setupRun(t, {
+			fault: (_, n) =>
+				phase === "stored"
+					? "storage"
+					: phase === "quarantined"
+						? undefined
+						: n === 1
+							? "defect"
+							: "refusal",
+			async checkpoint(p) {
+				if (p === "accepted" && phase === "quarantined")
+					await f.act({ kind: "pause" });
+			},
+		});
+		await f.grant();
+		await f.next();
+		if (phase === "quarantined") await f.act({ kind: "resume" });
+		if (phase === "requested" || phase === "refused") await f.correct();
+		if (phase === "refused") await f.drain();
+		const original = (await f.step()).attempts[0];
+		assert.ok(original.candidate);
+		const calls = f.calls.length;
+		await f.act({ kind: "cancel" });
+		await f.drain();
+		await f.act({ kind: "reopen" });
+		await f.drain();
+		await f.grant([f.a], { cap: 7 });
+		await f.drain();
+		const paid = (await f.step()).attempts[0];
+		assert.equal(paid?.candidate?.id, original.candidate.id);
+		if (paid.status === "quarantined") {
+			await f.act({ kind: "recheck", context: f.a, attempt: paid.id });
+			await f.drain();
+		}
+		await f.grant();
+		await f.drain();
+		await f.act({
+			kind: "select",
+			choices: [await f.choice(), { context: f.b, exclude: true }],
+		});
+		await f.act({ kind: "archive" });
+		assert.equal(f.calls.length, calls);
+		assert.equal((await f.read()).budget.spent, 7);
+	});
+for (const problem of ["missing", "duplicate", "forgotten"])
+	test(`repair ${problem} list after cancel and reopen`, async (t) => {
+		const f = await setupRun(t);
+		const id = uuid();
+		if (problem === "duplicate") await f.prepare(id);
+		const scope = (steps: unknown) => f.act({ kind: "scope", steps });
+		await scope(
+			problem === "forgotten"
+				? [f.steps[0]]
+				: [f.steps[0], { ...f.steps[1], context: id }],
+		);
+		if (problem === "forgotten") await f.drain();
+		else await assert.rejects(f.next());
+		await f.act({ kind: "cancel" });
+		await f.act({ kind: "reopen" });
+		await f.drain();
+		assert.equal(f.calls.length, 0);
+		if (problem !== "forgotten")
+			assert.equal((await f.step(1)).status, "blocked");
+		await scope(f.steps);
+		await f.drain();
+		await f.grant([f.a, f.b]);
+		await f.drain();
+		await assert.rejects(scope(f.steps));
+		await f.act({
+			kind: "select",
+			choices: [await f.choice(), await f.choice(1)],
+		});
+		await f.act({ kind: "archive" });
+		assert.equal(f.calls.length, 2);
+	});
+test("scope replacement revokes unspent authority and fences old jobs", async (t) => {
+	const f = await setupRun(t);
+	await f.grant();
+	await f.act({ kind: "scope", steps: [f.steps[1]] });
+	await f.drain();
+	assert.equal(f.calls.length, 0);
+	assert.equal((await f.read()).state.grant, undefined);
+	await f.grant([f.b]);
+	await f.drain();
+	assert.deepEqual(f.calls, [f.b]);
+	await f.act({ kind: "select", choices: [{ context: f.b, exclude: true }] });
+	await f.retry(f.b);
+	await assert.rejects(f.act({ kind: "scope", steps: f.steps }));
+});
+test("duplicate choices cannot replace one another inside a command", async (t) => {
+	const f = await setupRun(t);
+	await f.grant();
+	await f.drain();
+	await assert.rejects(
+		f.act({
+			kind: "select",
+			choices: [await f.choice(), { context: f.a, exclude: true }],
+		}),
+	);
+});
+test("cancel during recheck prevents promotion", async (t) => {
+	const f = await setupRun(t, {
+		async checkpoint(p) {
+			if (p === "accepted") await f.act({ kind: "pause" });
+		},
+	});
+	await f.grant();
+	await f.drain();
+	await f.act({ kind: "resume" });
+	await f.act({
+		kind: "recheck",
+		context: f.a,
+		attempt: (await f.step()).attempts[0].id,
+	});
+	await f.act({ kind: "cancel" });
+	await f.drain();
+	assert.equal((await f.step()).status, "blocked");
+	assert.equal(f.calls.length, 1);
+});
+test("changed prerequisite quarantines the arriving parent before review", async (t) => {
+	let change = false;
+	const f = await setupRun(
+		t,
+		{
+			fault: () => "defect",
+			async checkpoint(p) {
+				if (change && p === "accepted")
+					await f.act({ kind: "select", choices: [await f.choice()] });
+			},
+		},
+		"dependent",
+	);
+	await f.grant([f.a, f.b]);
+	await f.drain();
+	await f.correct();
+	await f.drain();
+	await f.act({ kind: "select", choices: [await f.choice(0, 1)] });
+	change = true;
+	await f.drain();
+	const a = (await f.step(1)).attempts[0];
+	assert.equal(a.status, "quarantined");
+	assert.equal(
+		(await f.read()).history.find(
+			(h) => h.cause === a.id && h.kind === "outcome",
+		)?.evidence.status,
+		"blocked",
+	);
+	await assert.rejects(f.act({ kind: "recheck", context: f.b, attempt: a.id }));
+});
+test("unrelated queued work waits for the replacement grant", async (t) => {
+	let once = true;
+	const f = await setupRun(t, { fault: () => (once ? "refusal" : undefined) });
+	await f.grant([f.a, f.b]);
+	await f.next();
+	once = false;
+	const i = (await f.step()).status === "blocked" ? 0 : 1;
+	const retry = i === 0 ? f.a : f.b;
+	await f.retry(retry);
+	assert.equal(f.calls.length, 1);
+	await f.grant([f.a, f.b]);
+	await f.drain();
+	assert.equal(f.calls.length, 3);
+	assert.equal((await f.step()).status, "review");
+	assert.equal((await f.step(1)).status, "review");
+});
+test("full reference capacity blocks only that shot on reopen", async (t) => {
+	const f = await setupRun(t, {}, "capacity");
+	await f.act({ kind: "cancel" });
+	await f.act({ kind: "reopen" });
+	await f.drain();
+	assert.equal((await f.step()).status, "blocked");
+	await f.grant([f.b]);
+	await f.drain();
+	await f.act({
+		kind: "select",
+		choices: [{ context: f.a, exclude: true }, await f.choice(1)],
+	});
+	await f.act({ kind: "archive" });
+	assert.deepEqual(f.calls, [f.b]);
 });
