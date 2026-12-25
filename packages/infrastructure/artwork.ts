@@ -116,6 +116,7 @@ type Attempt = {
 };
 type Step = Intent & {
 	prior?: number;
+	refreshes?: number;
 	shot?: string;
 	manifest?: string;
 	proposal?: ReturnType<typeof propose>;
@@ -206,7 +207,9 @@ function attempts(state: State) {
 	return [...(state.retired ?? []), ...state.steps.flatMap((x) => x.attempts)];
 }
 function used(x: Step) {
-	return (x.prior ?? 0) + x.attempts.length;
+	return (
+		(x.prior ?? 0) + x.attempts.filter((a) => a.status !== "unsent").length
+	);
 }
 function total(state: State) {
 	const all = attempts(state);
@@ -398,11 +401,24 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			new Date(x.until + 1000),
 		);
 	}
+	// An edit race may retry only while there is proof of no submission.
+	// Re-enter through full material verification and a new admission.
+	async function refresh(tx: Tx, r: Art, x: Step) {
+		if (r.state.control !== "active") {
+			x.status = "waiting";
+			return;
+		}
+		x.refreshes = (x.refreshes ?? 0) + 1;
+		if (x.refreshes > 2) block(x, "inputs keep changing");
+		else await dispatch(tx, r, x, x.refreshes - 1);
+	}
 	async function propagate(tx: Tx, r: Art) {
+		let changed = false;
 		const g = r.state.grant;
 		if (!g || r.state.control !== "active") return;
 		for (const x of r.state.steps) {
 			if (x.status !== "waiting" || !g.contexts.includes(x.context)) continue;
+			const before = x.status;
 			if (x.requires.some((k) => find(r, k).status === "excluded"))
 				block(x, "excluded prerequisite");
 			else if (x.requires.every((k) => find(r, k).status === "selected"))
@@ -412,7 +428,9 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					x,
 					Math.max(0, Math.ceil((x.after - (await clock(tx)).now) / 1000)),
 				);
+			if (x.status !== before) changed = true;
 		}
+		return changed;
 	}
 	// Refresh only explicitly replaced steps. The original approval remains
 	// the immutable run identity. The current plan pins its own approval.
@@ -799,12 +817,14 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						// An already accepted effect, refusal or ambiguous attempt is never
 						// reopened by a grant. Retry only unsent work or confirmed rejection.
 						const previous = last(x);
+						delete x.refreshes;
 						if (
 							x.status === "planned" ||
 							(x.status === "blocked" &&
 								!previous?.invalidated &&
 								(!previous ||
 									previous.status === "rejected" ||
+									previous.status === "unsent" ||
 									(previous.status === "verified" && x.corrections > 0)) &&
 								used(x) < g.attempts &&
 								x.corrections <= g.corrections)
@@ -1144,7 +1164,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				)
 					return;
 				if (time.epoch !== epoch) {
-					await dispatch(tx, r, x);
+					await refresh(tx, r, x);
 					await save(tx, r, attempt, "refresh", { context });
 					return;
 				}
@@ -1257,8 +1277,9 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					a.status = "unsent";
 					a.held = 0;
 					a.actual = 0;
-					x.status = "waiting";
 					delete x.reason;
+					if (a.invalidated) block(x, "prerequisite changed");
+					else await refresh(tx, r, x);
 					await save(tx, r, attempt, "not sent", { context, attempt: a });
 				});
 				return;
@@ -1414,6 +1435,8 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					});
 				}
 			}
+			if (await propagate(tx, r))
+				await save(tx, r, uuid(), "restored dispatch", {});
 			return pending;
 		});
 		for (const context of pending) await finish(run, context);

@@ -284,7 +284,10 @@ for (const kind of ["pause", "cancel", "edit"])
 		const r = await f.read();
 		assert.equal(r.budget.held, 0);
 		assert.equal(r.budget.spent, 0);
-		assert.equal(r.state.steps[0].status, "waiting");
+		assert.equal(
+			r.state.steps[0].status,
+			kind === "edit" ? "ready" : "waiting",
+		);
 		assert.equal(r.history.at(-1)?.kind, "not sent");
 	});
 test("cancelled late receipt settles only its recorded cost", async (t) => {
@@ -754,6 +757,75 @@ test("old worker cannot release a replacement hold and its unsent proof is expli
 		release();
 		await other;
 	}
+	await f.drain();
+	assert.equal((await f.step()).status, "review");
+	assert.equal(f.calls.length, 1);
+});
+for (const change of ["edit", "pause", "stale"] as const)
+	test(`unsent recovery revalidates ${change} without another grant`, async (t) => {
+		let first = true;
+		const f = await setupRun(t, {
+			async checkpoint(p) {
+				if (p !== "admission" || !first) return;
+				first = false;
+				if (change === "pause") {
+					await f.act({ kind: "pause" });
+					await f.act({ kind: "resume" });
+				} else if (change === "stale") await f.revoke();
+				else
+					await f.run(f.s, async (tx) => {
+						await tx`update project set planner_epoch=planner_epoch+1`;
+					});
+			},
+		});
+		await f.grant([f.a], { attempts: 1 });
+		await f.drain();
+		if (change === "stale") {
+			const x = await f.step();
+			assert.equal(x.status, "blocked");
+			assert.ok(x.reason);
+			assert.equal(f.calls.length, 0);
+			return;
+		}
+		assert.equal((await f.step()).status, "review");
+		assert.equal(f.calls.length, 1);
+		await f.act({
+			kind: "select",
+			choices: [await f.choice(0, 1), { context: f.b, exclude: true }],
+		});
+		await f.act({ kind: "archive" });
+	});
+test("recover missing dispatch exactly once", async (t) => {
+	const f = await setupRun(t);
+	await f.grant();
+	await f.run(f.s, async (tx) => {
+		await tx`update artwork_run set state=jsonb_set(state,'{steps,0,status}','"waiting"') where id=${f.key}`;
+	});
+	await Promise.all([f.recover(f.key), f.recover(f.key)]);
+	await f.drain();
+	assert.equal((await f.step()).status, "review");
+	assert.equal(f.calls.length, 1);
+});
+test("persistent edits stop automatic retries and a fresh grant restores an unsent shot", async (t) => {
+	let edits = true;
+	const f = await setupRun(t, {
+		async checkpoint(p) {
+			if (p === "admission" && edits)
+				await f.run(f.s, async (tx) => {
+					await tx`update project set planner_epoch=planner_epoch+1`;
+				});
+		},
+	});
+	await f.grant([f.a], { attempts: 1 });
+	for (let i = 0; i < 6; i++) {
+		await f.drain();
+		if ((await f.step()).status === "blocked") break;
+		await wait(1150);
+	}
+	assert.equal((await f.step()).status, "blocked");
+	assert.equal(f.calls.length, 0);
+	edits = false;
+	await f.grant([f.a], { attempts: 1 });
 	await f.drain();
 	assert.equal((await f.step()).status, "review");
 	assert.equal(f.calls.length, 1);
