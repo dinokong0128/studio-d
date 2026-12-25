@@ -814,6 +814,18 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				);
 				if (input.kind === "scope") {
 					requireThat(attempts(s).length === 0);
+					// A no-op scope command must not silently revoke an approved plan.
+					if (s.grant) {
+						const current = s.steps.map(
+							({ context, route, omit, requires }) => ({
+								context,
+								route,
+								omit,
+								requires,
+							}),
+						);
+						requireThat(seal(input.steps) !== seal(current), "Unchanged scope");
+					}
 					delete s.grant;
 					delete s.grantKey;
 					s.steps = scopeSteps(input.steps);

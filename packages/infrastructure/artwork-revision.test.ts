@@ -1037,6 +1037,9 @@ for (const problem of ["missing", "duplicate", "forgotten"])
 test("scope replacement revokes unspent authority and fences old jobs", async (t) => {
 	const f = await setupRun(t);
 	await f.grant();
+	const approved = await f.read();
+	await assert.rejects(f.act({ kind: "scope", steps: f.steps }));
+	assert.deepEqual((await f.read()).state.grant, approved.state.grant);
 	await f.act({ kind: "scope", steps: [f.steps[1]] });
 	await f.drain();
 	assert.equal(f.calls.length, 0);
