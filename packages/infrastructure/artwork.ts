@@ -68,7 +68,7 @@ const command = z.discriminatedUnion("kind", [
 		kind: z.literal("reconcile"),
 		context: id,
 		attempt: id,
-		decision: z.enum(["chargeMaximum", "chargeRecorded"]),
+		decision: z.enum(["chargeMaximum", "chargeRecorded", "releaseUnsent"]),
 		reason: z.string().trim().min(1).max(512),
 	}),
 	z.strictObject({ kind: z.literal("recheck"), context: id, attempt: id }),
@@ -98,6 +98,7 @@ type Attempt = {
 	rechecking?: boolean;
 	acknowledged?: string;
 	accounted?: number;
+	pendingOverrun?: number;
 	grantKey?: string;
 	status:
 		| "unsent"
@@ -211,9 +212,21 @@ function total(state: State) {
 	const all = attempts(state);
 	return {
 		held: all.reduce((n, x) => n + x.held, 0),
-		spent: all.reduce((n, x) => n + (x.actual ?? x.accounted ?? 0), 0),
+		// Do not count a reservation twice or refund a provisional maximum
+		// before explicit settlement. Cover any known excess immediately.
+		spent: all.reduce(
+			(n, x) =>
+				n +
+				Math.max(
+					x.actual ?? x.accounted ?? 0,
+					(x.pendingOverrun ?? 0) - x.held,
+				),
+			0,
+		),
 		frozen: all.some(
-			(x) => !x.acknowledged && (x.actual ?? x.accounted ?? 0) > 10,
+			(x) =>
+				!x.acknowledged &&
+				(x.pendingOverrun ?? x.actual ?? x.accounted ?? 0) > 10,
 		),
 	};
 }
@@ -596,7 +609,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			requireThat(
 				(!validation || validation.epoch === (await clock(tx)).epoch) &&
 					version === r.version &&
-					s.control !== "completed" &&
+					(s.control !== "completed" || input.kind === "reconcile") &&
 					(s.control !== "cancelled" ||
 						input.kind === "reconcile" ||
 						input.kind === "reopen"),
@@ -650,16 +663,22 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			} else if (input.kind === "reconcile") {
 				// A caller cannot supply a cost. Use the sealed late receipt or
 				// conservatively account the whole reservation.
-				const x = find(r, input.context),
-					a = last(x);
-				requireThat(
+				const x = s.steps.find((step) => step.context === input.context);
+				const a = attempts(s).find((item) => item.id === input.attempt);
+				requireThat(a);
+				const open =
+					x &&
+					last(x) === a &&
 					x.status === "unknown" &&
-						a?.id === input.attempt &&
-						a.status === "unknown" &&
-						a.held > 0,
-				);
+					a.status === "unknown" &&
+					a.held > 0;
+				const closed =
+					a.status === "closed" &&
+					a.accounted !== undefined &&
+					a.actual === undefined;
+				requireThat(open || closed);
 				const [late] =
-					await tx`select evidence from artwork_history where run=${run} and cause=${a.id} and kind='late' and evidence->>'context'=${x.context}`;
+					await tx`select evidence from artwork_history where run=${run} and cause=${a.id} and kind='late' and evidence->>'context'=${input.context}`;
 				if (input.decision === "chargeRecorded") {
 					requireThat(
 						late?.evidence.receipt &&
@@ -668,16 +687,28 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					);
 					a.actual = late.evidence.actual;
 					a.receipt = late.evidence.receipt;
+					delete a.accounted;
+					delete a.pendingOverrun;
+				} else if (input.decision === "releaseUnsent") {
+					requireThat(
+						closed && late?.evidence.unsent === true && !late.evidence.receipt,
+					);
+					delete a.accounted;
+					a.actual = 0;
 				} else {
+					requireThat(open);
 					requireThat(!late?.evidence.receipt, "Use recorded charge");
 					a.accounted = a.held;
 				}
 				a.held = 0;
 				a.status = "closed";
-				block(
-					x,
-					a.receipt ? "recorded cost; no resend" : "charged maximum; no resend",
-				);
+				if (open)
+					block(
+						x,
+						a.receipt
+							? "recorded cost; no resend"
+							: "charged maximum; no resend",
+					);
 			} else if (input.kind === "pause" || input.kind === "cancel") {
 				s.control = input.kind === "pause" ? "paused" : "cancelled";
 				for (const x of s.steps) {
@@ -737,6 +768,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					// An owner-approved successor explicitly covers the cumulative scope.
 					// Never replenish spend, holds, attempt counts or correction allowances.
 					const budget = total(s);
+					requireThat(
+						!attempts(s).some((a) => a.pendingOverrun),
+						"Settle late overrun",
+					);
 					const overruns = attempts(s).filter(
 						(a) => !a.acknowledged && (a.actual ?? 0) > 10,
 					);
@@ -1185,9 +1220,11 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			// may cross the synthetic transport boundary, once.
 			const current = await transaction(false, async (tx) => {
 				const r = await load(tx, run),
-					x = find(r, context),
+					x = r.state.steps.find((step) => step.context === context),
 					time = await clock(tx);
 				return (
+					x &&
+					!total(r.state).frozen &&
 					time.epoch === epoch &&
 					x.epoch === fence &&
 					x.until > time.now &&
@@ -1204,15 +1241,19 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				// release it. Recovery after process death has no such proof.
 				await transaction(true, async (tx) => {
 					const r = await load(tx, run),
-						x = find(r, context),
-						a = last(x);
+						x = r.state.steps.find((step) => step.context === context),
+						a = x && last(x);
 					if (
+						!x ||
 						!a ||
 						a.id !== attempt ||
 						x.epoch !== fence ||
 						!(a.status === "admitted" || a.status === "unknown")
-					)
+					) {
+						// Never mutate the replacement. Preserve the proof against the original attempt.
+						await save(tx, r, attempt, "late", { context, unsent: true });
 						return;
+					}
 					a.status = "unsent";
 					a.held = 0;
 					a.actual = 0;
@@ -1254,6 +1295,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					x.epoch !== fence ||
 					time.now >= x.until
 				) {
+					const original = attempts(r.state).find(
+						(item) => item.id === attempt,
+					);
+					if (original && fault === "overrun") original.pendingOverrun = 12;
 					await save(tx, r, attempt, "late", {
 						context,
 						fault,

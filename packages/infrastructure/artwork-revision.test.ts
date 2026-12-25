@@ -307,6 +307,7 @@ test("cancelled late receipt settles only its recorded cost", async (t) => {
 		reason: "verified",
 	};
 	await assert.rejects(f.act({ ...close, actual: 0 }));
+	await assert.rejects(f.act({ ...close, decision: "chargeMaximum" }));
 	await f.act(close);
 	await assert.rejects(f.act(close));
 	assert.deepEqual((await f.read()).budget, {
@@ -639,4 +640,121 @@ test("new plan preserves an unrelated unresolved hold", async (t) => {
 	await f.drain();
 	assert.equal(f.calls.length, 2);
 	assert.equal((await f.read()).budget.held, 10);
+});
+for (const cost of [7, 12])
+	test(`retired late charge replaces maximum once at ${cost}`, async (t) => {
+		let once = true;
+		const f = await setupRun(t, {
+			fault: () => (cost === 12 ? "overrun" : undefined),
+			async checkpoint(p) {
+				if (p !== "accepted" || !once) return;
+				once = false;
+				await f.act({ kind: "cancel" });
+				await f.act({
+					kind: "reconcile",
+					context: f.a,
+					attempt: (await f.step()).attempts[0].id,
+					decision: "chargeMaximum",
+					reason: "pending",
+				});
+				await f.act({ kind: "reopen" });
+			},
+		});
+		await f.grant();
+		await f.drain();
+		const r = await f.read(),
+			id = r.history.find((h) => h.kind === "late")?.cause;
+		assert.equal(r.budget.spent, Math.max(10, cost));
+		assert.equal(r.budget.frozen, cost === 12);
+		const command = {
+			kind: "reconcile",
+			context: f.a,
+			attempt: id,
+			decision: "chargeRecorded",
+			reason: "receipt",
+		};
+		await assert.rejects(f.act({ ...command, context: f.b }));
+		await assert.rejects(f.act({ ...command, actual: 0 }));
+		if (cost === 12)
+			await assert.rejects(f.grant([f.b], { acknowledge: [id] }));
+		await f.act(command);
+		await assert.rejects(f.act(command));
+		assert.deepEqual((await f.read()).budget, {
+			held: 0,
+			spent: cost,
+			frozen: cost === 12,
+		});
+		assert.equal((await f.step()).attempts.length, 0);
+		if (cost === 12) await assert.rejects(f.grant([f.b]));
+		await f.grant([f.b], { acknowledge: cost === 12 ? [id] : [] });
+		await f.drain();
+		assert.equal((await f.step(1)).status, "review");
+		assert.deepEqual(f.calls, [f.a, f.b]);
+	});
+test("old worker cannot release a replacement hold and its unsent proof is explicit", async (t) => {
+	let once = true,
+		release!: () => void,
+		accepted!: () => void,
+		other!: Promise<boolean>;
+	const held = new Promise<void>((resolve) => {
+			release = resolve;
+		}),
+		ready = new Promise<void>((resolve) => {
+			accepted = resolve;
+		});
+	const f = await setupRun(t, {
+		async checkpoint(p) {
+			if (p === "accepted") {
+				accepted();
+				await held;
+			}
+			if (p !== "admission" || !once) return;
+			once = false;
+			await f.act({ kind: "cancel" });
+			await f.act({
+				kind: "reconcile",
+				context: f.a,
+				attempt: (await f.step()).attempts[0].id,
+				decision: "chargeMaximum",
+				reason: "pending",
+			});
+			await f.act({ kind: "reopen" });
+			await f.grant();
+			other = f.next();
+			await Promise.race([ready, other]);
+		},
+	});
+	await f.grant();
+	try {
+		await f.next();
+		const r = await f.read();
+		assert.equal(r.state.steps[0].status, "admitted");
+		assert.deepEqual(r.budget, { held: 10, spent: 10, frozen: false });
+		const proof = r.history.at(-1);
+		assert.equal(proof?.kind, "late");
+		assert.equal(proof?.evidence.unsent, true);
+		const cmd = {
+			kind: "reconcile",
+			context: f.a,
+			attempt: proof?.cause,
+			decision: "releaseUnsent",
+			reason: "worker proof",
+		};
+		await assert.rejects(
+			f.act({ ...cmd, attempt: r.state.steps[0].attempts[0].id }),
+		);
+		await f.act(cmd);
+		await assert.rejects(f.act(cmd));
+		assert.deepEqual((await f.read()).budget, {
+			held: 10,
+			spent: 0,
+			frozen: false,
+		});
+	} finally {
+		release();
+		await other;
+	}
+	await f.drain();
+	assert.equal((await f.step()).status, "review");
+	assert.equal(f.calls.length, 1);
 });

@@ -56,10 +56,17 @@ export function artworkGateway(
 			]
 				.filter((a) => !a.acknowledged && (a.actual ?? 0) > 10)
 				.map((a) => ({ attempt: a.id, actual: a.actual })),
+			unsentProofs: r.history
+				.filter(
+					(h) =>
+						h.kind === "not sent" || (h.kind === "late" && h.evidence.unsent),
+				)
+				.map((h) => ({ attempt: h.cause, context: h.evidence.context })),
 			lateReceipts: r.history
 				.filter((h) => h.kind === "late" && h.evidence.receipt)
 				.map((h) => ({
 					attempt: h.cause,
+					context: h.evidence.context,
 					receipt: h.evidence.receipt,
 					actual: h.evidence.actual,
 				})),
