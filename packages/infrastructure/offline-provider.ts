@@ -135,7 +135,7 @@ export type Simulation =
 function denied(error: Failure) {
 	return { status: "blocked", error, calls: 0 } as const;
 }
-function image(bytes: Buffer, digest: string) {
+export function image(bytes: Buffer, digest: string) {
 	// Synthetic PNG header and capability checks only. Decoding is outside this fake.
 	return (
 		bytes.length >= 33 &&

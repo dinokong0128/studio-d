@@ -1,4 +1,4 @@
-import { seal } from "@studio/infrastructure";
+import { seal, sha } from "@studio/infrastructure";
 import Fastify from "fastify";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -111,6 +111,13 @@ export function artworkGateway(
 					: 422;
 		reply.code(code).send({ error: code === 409 ? "Conflict" : "Rejected" });
 	});
+	app.post("/artwork/image", async (req, reply) => {
+		const body = imageRequest.parse(req.body);
+		check(body.project);
+		const bytes = await readImage(service, body);
+		check(body.project);
+		return reply.headers(imageHeaders).send(bytes);
+	});
 	app.post("/artwork/start", async (req, reply) =>
 		reply.code(202).send(await start(begin.parse(req.body))),
 	);
@@ -143,4 +150,35 @@ export function artworkGateway(
 		result(() => status(req)),
 	);
 	return { app, mcp };
+}
+
+export const imageHeaders = {
+	"content-type": "image/png",
+	"cache-control": "private, no-store",
+	"x-content-type-options": "nosniff",
+	"cross-origin-resource-policy": "same-origin",
+	"content-security-policy": "default-src 'none'; sandbox",
+};
+export const imageRequest = z.strictObject({
+	project: id,
+	context: id,
+	digest: z.string().regex(/^[a-f0-9]{64}$/),
+	target: z.discriminatedUnion("kind", [
+		z.strictObject({ kind: z.literal("reference"), revision: id }),
+		z.strictObject({ kind: z.literal("candidate"), run: id, candidate: id }),
+	]),
+});
+export async function readImage(
+	service: Service,
+	{ context, target, digest }: z.infer<typeof imageRequest>,
+) {
+	if (target.kind === "reference")
+		return service.referenceBytes(context, target.revision, digest);
+	const bytes = await service.candidateBytes(
+		target.run,
+		context,
+		target.candidate,
+	);
+	if (sha(bytes) !== digest) throw Error("Conflict");
+	return bytes;
 }
