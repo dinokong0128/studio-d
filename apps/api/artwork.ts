@@ -2,7 +2,7 @@ import { seal, sha } from "@studio/infrastructure";
 import Fastify from "fastify";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { artwork } from "../../packages/infrastructure/artwork.ts";
+import type { artwork } from "@studio/infrastructure";
 
 type Service = Awaited<ReturnType<typeof artwork>>;
 const id = z.uuid();

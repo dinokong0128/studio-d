@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID as uuid } from "node:crypto";
 import { tideglass } from "../../packages/infrastructure/tideglass.ts";
+import { sample } from "../../packages/infrastructure/artwork-simulation.ts";
+import { sha } from "@studio/infrastructure";
 import { artwork } from "../../packages/infrastructure/artwork.ts";
 import { server } from "./server.ts";
 
@@ -74,9 +76,17 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 		);
 		await send(profile(output, "Tile", { type: "output", size: 512 }));
 		await send(profile(identity, "Keeper", { type: "reference" }));
+		const pilot = uuid(),
+			badge = sample(32, "deac34");
+		await send(
+			profile(pilot, "Pilot", {
+				type: "reference",
+				png: badge.toString("base64"),
+			}),
+		);
 		const key = uuid();
 		const before = await read();
-		const pins = [style, output, identity].map(
+		const pins = [style, output, identity, pilot].map(
 			(id) =>
 				before.profiles.find((p: { entity: string }) => p.entity === id)
 					.revision,
@@ -89,10 +99,11 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 			intent: "The keeper",
 			style,
 			output,
-			references: [identity],
+			references: [identity, pilot],
 			pins,
 		};
 		await send(spec);
+		await send(spec, 409);
 		const current = async () =>
 			(await read()).shots.find((x: { id: string }) => x.id === key);
 		assert.equal((await current()).ready, false);
@@ -171,7 +182,59 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 		const done = (await read()).workflow;
 		assert.equal(done.steps[0].status, "review");
 		assert.equal(done.budget.spent, 7);
+		const { history } = await service.inspect(start.run);
+		const admitted = history.filter((x) => x.kind === "admitted");
+		assert.equal(admitted.length, 1);
+		const request = admitted[0].evidence.request;
+		assert.equal(request.model, "compact/1");
+		assert.equal(request.task.context, updated.context);
+		assert.equal(request.context.output.width, 512);
+		assert.equal(request.context.sources[0].quote, "At the lighthouse");
+		assert.deepEqual(
+			request.references.map((r: { entity: string; digest: string }) => [
+				r.entity,
+				r.digest,
+			]),
+			[
+				[identity, sha(image)],
+				[pilot, sha(badge)],
+			],
+		);
+		assert.equal(
+			request.references[0].pin.revision,
+			updated.inputs.find((x: { entity: string }) => x.entity === identity)
+				.revision,
+		);
+		assert.equal(
+			request.context.constraints[0].pin.revision,
+			updated.inputs[0].revision,
+		);
+		const candidate = done.steps[0].candidate;
+		async function view(digest: string, project = s.project) {
+			return app.inject({
+				method: "POST",
+				url: "/planner/image",
+				headers: { authorization: `Bearer ${token}` },
+				payload: {
+					project,
+					context: updated.context,
+					digest,
+					target: {
+						kind: "candidate",
+						candidate: candidate.id,
+						run: start.run,
+					},
+				},
+			});
+		}
+		assert.equal(
+			sha((await view(candidate.digest)).rawPayload),
+			candidate.digest,
+		);
+		assert.equal((await view(sha(image))).statusCode, 409);
+		assert.equal((await view(candidate.digest, uuid())).statusCode, 403);
 		active = false;
+		assert.equal((await view(candidate.digest)).statusCode, 403);
 		await send({ kind: "read" }, 403);
 	} finally {
 		await app.close();

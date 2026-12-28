@@ -32,6 +32,17 @@ async function run() {
 	if (!d) throw Error("Expected create, open, backup or recover");
 	const token = randomUUID(),
 		grants = new Map<string, Grant>();
+	const grant: Grant = {
+		scope: d.scope,
+		board: "main",
+		continuity: d.continuity,
+		source: "local",
+		active: () => grants.has(token),
+		setup: d.setup,
+		confirm: async () => true,
+		authorRoot: root,
+	};
+	grants.set(token, grant);
 	const service =
 		process.env.STUDIO_ARTWORK === "synthetic"
 			? await artwork({
@@ -41,17 +52,7 @@ async function run() {
 					active: () => grants.has(token),
 				})
 			: undefined;
-	grants.set(token, {
-		service,
-		scope: d.scope,
-		board: "main",
-		continuity: d.continuity,
-		source: "local",
-		active: () => grants.has(token),
-		setup: d.setup,
-		confirm: async () => true,
-		authorRoot: root,
-	});
+	grant.service = service;
 	const app = await server(probe, grants);
 	const port = process.env.WEB_PORT ?? "3000";
 	try {

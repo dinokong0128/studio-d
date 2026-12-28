@@ -1,6 +1,6 @@
 import { studio, type Query as StudioQuery } from "./studio.ts";
 import { readImage } from "./artwork.ts";
-import type { artwork } from "../../packages/infrastructure/artwork.ts";
+import type { artwork } from "@studio/infrastructure";
 import { author } from "./author.ts";
 import type { AuthorCommand } from "@studio/contracts";
 import {
@@ -292,6 +292,7 @@ async function summary(service: NonNullable<Grant["service"]>, id: string) {
 		grant: state.grant,
 		steps: state.steps.map((x) => ({
 			context: x.context,
+			shot: x.shot,
 			requires: x.requires,
 			status: x.status,
 			reason: x.reason,

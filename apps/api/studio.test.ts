@@ -28,7 +28,9 @@ test("private evidence, distinct decisions and dependency-complete approval", as
 	const event = await run(s, async (tx) => {
 		const ctx = await contexts(tx, s, root);
 		await ctx.queue(b, independent);
-		return (await ctx.queue(a, shot)).manifest!.source.event;
+		const { manifest } = await ctx.queue(a, shot);
+		assert.ok(manifest);
+		return manifest.source.event;
 	});
 	let active = true;
 	const calls: string[] = [];
@@ -60,7 +62,7 @@ test("private evidence, distinct decisions and dependency-complete approval", as
 				method: "POST",
 				url: "/artwork/image",
 				payload: body,
-				headers: { authorization: "Bearer " + auth },
+				headers: { authorization: `Bearer ${auth}` },
 			});
 		assert.equal((await fetch(payload, uuid())).statusCode, 403);
 		assert.equal(

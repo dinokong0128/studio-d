@@ -14,11 +14,8 @@ import {
 	type Scope,
 	type TransactionSql,
 } from "@studio/infrastructure";
-import { blobs } from "../../packages/infrastructure/blobs.ts";
-import {
-	image,
-	supportsReview,
-} from "../../packages/infrastructure/offline-provider.ts";
+import { blobs } from "@studio/infrastructure";
+import { image, supportsReview } from "@studio/infrastructure";
 
 const id = z.uuid();
 const label = z.string().trim().min(1).max(100);
@@ -128,7 +125,7 @@ export async function studio(
 	if (a.kind === "shot")
 		check(
 			!(
-				await tx`select from knowledge_claim where predicate=${"shot/" + a.shot} and subject_unit=${unit}`
+				await tx`select from knowledge_claim where predicate=${`shot/${a.shot}`} and subject_unit=${unit}`
 			).length,
 		);
 	const rows = await tx<
@@ -161,8 +158,8 @@ export async function studio(
 			await repo.create(profile, "entity_profile");
 			await k.entity(
 				entity,
-				"studio/" + v.type,
-				"studio/" + v.type[0] + name,
+				`studio/${v.type}`,
+				`studio/${v.type[0]}${name}`,
 				profile,
 			);
 			await k.identify(claim, {
@@ -205,7 +202,7 @@ export async function studio(
 			draft.id,
 			"approve",
 			null,
-			"Owner approved " + name,
+			`Owner approved ${name}`,
 			"claim",
 		);
 		return;
@@ -248,7 +245,7 @@ export async function studio(
 			subject: { unit },
 			unit,
 			object: null,
-			predicate: "shot/" + a.shot,
+			predicate: `shot/${a.shot}`,
 		});
 		const draft = await k.propose(
 			claim,

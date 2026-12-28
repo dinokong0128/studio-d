@@ -1,0 +1,891 @@
+"use client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { AuthorSheet } from "@studio/contracts";
+import type { Query, studio } from "../../api/studio.ts";
+import type { Workflow } from "../../api/planning.ts";
+import "./studio.css";
+
+type Snapshot = NonNullable<Awaited<ReturnType<typeof studio>>> & {
+	workflow: Workflow | null;
+};
+type Profile = Snapshot["profiles"][number];
+type Action = Query["action"];
+type Chapter = NonNullable<AuthorSheet["draft"]>;
+const paragraphKey = (manuscript: string, paragraph: number) =>
+	[manuscript, paragraph].join("/");
+const uid = () => crypto.randomUUID();
+const short = (id?: string | null) => id?.slice(0, 8) ?? "missing";
+function describe(value: unknown) {
+	const v = value as Profile["value"];
+	if (!v) return "Waiting for image";
+	return String(
+		v.direction ??
+			(v.width
+				? `${v.width} × ${v.height} PNG`
+				: v.digest
+					? short(String(v.digest))
+					: JSON.stringify(v)),
+	);
+}
+function Evidence({
+	project,
+	context,
+	digest,
+	revision,
+	candidate,
+	run,
+	name,
+}: {
+	project: string;
+	context: string;
+	digest: string;
+	revision?: string;
+	candidate?: string;
+	run?: string;
+	name: string;
+}) {
+	const [url, set] = useState("");
+	useEffect(() => {
+		let current = true,
+			object = "";
+		set("");
+		const target = candidate
+			? { kind: "candidate", candidate, run }
+			: { kind: run ? "reference" : "profile", revision };
+		fetch("/planner", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				action: "image",
+				payload: { project, context, digest, target },
+			}),
+		})
+			.then(async (r) => {
+				if (!r.ok || r.headers.get("content-type") !== "image/png")
+					throw Error();
+				const blob = await r.blob();
+				if (current) {
+					object = URL.createObjectURL(blob);
+					set(object);
+				}
+			})
+			.catch(() => {
+				if (current) set("failed");
+			});
+		return () => {
+			current = false;
+			if (object) URL.revokeObjectURL(object);
+		};
+	}, [project, context, digest, revision, candidate, run]);
+	return url === "failed" ? (
+		<strong role="alert">
+			Image unavailable. Refresh and check the revision or restore its bytes.
+		</strong>
+	) : url ? (
+		<details className="proof">
+			<summary>
+				<img src={url} alt={name} onError={() => set("failed")} />
+				Enlarge {name}
+			</summary>
+			<img src={url} alt={`${name} enlarged`} />
+			<small>SHA-256 {digest}</small>
+		</details>
+	) : (
+		<small>Checking image…</small>
+	);
+}
+export function Studio({
+	project,
+	d,
+	refresh,
+}: {
+	project: string;
+	d: Chapter;
+	refresh: (command?: string) => void;
+}) {
+	const [data, set] = useState<Snapshot>();
+	const [error, fail] = useState(""),
+		[busy, wait] = useState(false);
+	const [panel, focus] = useState<
+		{ type: Profile["type"]; entity?: string } | "shot"
+	>();
+	const [selected, pick] = useState<string[]>();
+	const [deps, link] = useState<Record<string, string[]>>({});
+	const [notice, tell] = useState("");
+	const current = useRef(0);
+	const heading = useRef<HTMLHeadingElement>(null);
+	const trigger = useRef<HTMLElement | null>(null);
+	const request = useCallback(
+		async (action: Action, command?: string) => {
+			const r = await fetch("/planner", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					action: "studio",
+					payload: {
+						project,
+						unit: d.unit,
+						revision: d.manuscript,
+						event: d.text_event,
+						action,
+						command,
+					},
+				}),
+			});
+			if (!r.ok) {
+				if (r.status === 403) {
+					set(undefined);
+					focus(undefined);
+					throw Error("Access ended. Reopen your authorized workspace.");
+				}
+				throw Error(
+					r.status === 409
+						? "The chapter, plan or evidence changed, or this request conflicts. Refresh and compare before retrying. Check for duplicate names or circular links."
+						: r.status === 400
+							? "Check the fields, reference count and file size."
+							: "Could not confirm the request. Refresh before retrying.",
+				);
+			}
+			return r.json();
+		},
+		[project, d.unit, d.manuscript, d.text_event],
+	);
+	const load = useCallback(async () => {
+		const seq = ++current.current;
+		try {
+			const next: Snapshot = await request({ kind: "read" });
+			if (seq === current.current) {
+				set(next);
+				fail("");
+			}
+		} catch (e) {
+			if (seq === current.current) fail((e as Error).message);
+		}
+	}, [request]);
+	useEffect(() => {
+		void load();
+		return () => {
+			current.current++;
+		};
+	}, [load]);
+	const w = data?.workflow;
+	const polling =
+		w?.control === "active" &&
+		(!w.plan ||
+			w.steps.some((x) =>
+				["ready", "admitted", "claimed", "stored"].includes(x.status),
+			));
+	useEffect(() => {
+		if (!data || !polling || busy || panel || error) return;
+		const timer = setTimeout(load, 1800);
+		return () => clearTimeout(timer);
+	}, [load, polling, busy, panel, error, data]);
+	function open(p: typeof panel) {
+		if (p) trigger.current = document.activeElement as HTMLElement;
+		focus(p);
+		fail("");
+		tell("");
+		requestAnimationFrame(() => {
+			if (!p && trigger.current?.isConnected) trigger.current.focus();
+			else heading.current?.focus();
+		});
+	}
+	async function save(action: Action, message: string) {
+		if (busy) return;
+		const command = uid();
+		current.current++;
+		wait(true);
+		fail("");
+		tell("");
+		try {
+			await request(action, command);
+			if (panel) open(undefined);
+			if (action.kind === "scope" || action.kind === "start") {
+				pick(undefined);
+				link({});
+			}
+			tell(message);
+			refresh();
+			await load();
+		} catch (e) {
+			fail((e as Error).message);
+			refresh(command);
+		} finally {
+			wait(false);
+		}
+	}
+	const refreshButton = (
+		<button type="button" disabled={busy} onClick={() => void load()}>
+			Refresh studio
+		</button>
+	);
+	if (!data)
+		return (
+			<section>
+				{error ? (
+					<p role="alert">{error}</p>
+				) : (
+					<p role="status">Loading approved evidence…</p>
+				)}
+				{refreshButton}
+			</section>
+		);
+	const { shots, profiles } = data;
+	const entry = (entity: string) => profiles.find((p) => p.entity === entity);
+	const who = (id: string) =>
+		shots.find((x) => x.context === id)?.intent ??
+		`Previous evidence ${short(id)}`;
+	const editing =
+		typeof panel === "object" ? entry(panel.entity ?? "") : undefined;
+	const ready = shots.filter((x) => x.ready);
+	const ids = ready.flatMap((x) => (x.context ? [x.context] : []));
+	const scope = (
+		selected ??
+		w?.approval?.contexts ??
+		w?.steps.map((x) => x.context) ??
+		ids
+	).filter((id) => ids.includes(id));
+	const replacement = (context: string) => {
+		const prior = w?.steps.find((y) => y.context === context);
+		return shots.find((y) => y.id === prior?.shot)?.context ?? context;
+	};
+	const steps = ready.flatMap((x) => {
+		const context = x.context;
+		if (!context) return [];
+		const prior = w?.steps.find(
+			(y) => y.context === context || y.shot === x.id,
+		);
+		return [
+			{
+				context,
+				route: x.compact ? ("compact" as const) : ("wide" as const),
+				requires: (deps[x.id] ?? prior?.requires ?? []).map(replacement),
+				omit: [],
+			},
+		];
+	});
+	const match =
+		w &&
+		steps.length === w.steps.length &&
+		steps.every((x) =>
+			w.steps.some(
+				(y) =>
+					x.context === y.context &&
+					x.route === y.route &&
+					JSON.stringify(y.requires) === JSON.stringify(x.requires),
+			),
+		);
+	const complete =
+		scope.length > 0 &&
+		scope.every((id) =>
+			steps
+				.find((x) => x.context === id)
+				?.requires.every((dep) => scope.includes(dep)),
+		);
+	const exact =
+		w?.approval &&
+		w.approval.plan === w.plan &&
+		JSON.stringify(scope) === JSON.stringify(w.approval.contexts);
+	const change = !!w?.grant;
+	const common = { key: uid(), run: w?.id ?? "", version: w?.version ?? 0 };
+	const approved = { ...common, plan: w?.plan ?? "", contexts: scope };
+	const omitted = shots.filter((x) => !x.context || !scope.includes(x.context));
+	const types = ["style", "output", "reference"] as const;
+	return (
+		<section className="studio">
+			<div className="studioHead">
+				<div>
+					<small>
+						SYNTHETIC · APPROVED MANUSCRIPT · DAY {data.day} ·{" "}
+						{short(d.manuscript)}
+					</small>
+					<h2 ref={heading} tabIndex={-1}>
+						{d.title}
+					</h2>
+				</div>
+				{!panel && refreshButton}
+			</div>
+			<details>
+				<summary>
+					Read manuscript · {d.text.split(/\r\n?|\n/).length} paragraphs
+				</summary>
+				<p className="newer">{d.text}</p>
+				<small>
+					{d.manuscript} · approval {d.text_event}
+				</small>
+			</details>
+			{busy && <p role="status">Saving and checking evidence…</p>}
+			{notice && <p role="status">{notice}</p>}
+			{error && (
+				<p role="alert">
+					{error} {panel && "Your form is still here."}
+				</p>
+			)}
+			<fieldset disabled={busy}>
+				{panel && (
+					<button type="button" onClick={() => open(undefined)}>
+						← Return to plan
+					</button>
+				)}
+				{typeof panel === "object" ? (
+					<form
+						key={panel.entity ?? panel.type}
+						onSubmit={async (e) => {
+							e.preventDefault();
+							const f = new FormData(e.currentTarget);
+							const name = String(f.get("name")).trim(),
+								file = f.get("png") as File | null;
+							let png: string | undefined;
+							if (file?.size) {
+								if (file.size > 90000) {
+									fail("Choose a synthetic PNG under 90 KB.");
+									return;
+								}
+								try {
+									const decoded = await createImageBitmap(file);
+									decoded.close();
+									const bytes = new Uint8Array(await file.arrayBuffer());
+									let raw = "";
+									for (const byte of bytes) raw += String.fromCharCode(byte);
+									png = btoa(raw);
+								} catch {
+									fail("Choose a readable PNG.");
+									return;
+								}
+							}
+							await save(
+								{
+									kind: "profile",
+									name,
+									entity: editing?.entity ?? uid(),
+									parent: editing?.revision ?? null,
+									value:
+										panel.type === "style"
+											? { type: "style", direction: String(f.get("direction")) }
+											: panel.type === "output"
+												? {
+														type: "output",
+														size: Number(f.get("size")) as 512 | 1024,
+													}
+												: { type: "reference", png },
+								},
+								`${name} saved. Review affected shots before approval.`,
+							);
+						}}
+					>
+						<h3>
+							{editing ? "Revise" : "New"} {panel.type}
+						</h3>
+						{editing && (
+							<>
+								<p>
+									Current · {describe(editing.value)} ·{" "}
+									{short(editing.revision)}
+								</p>
+								<strong>Used by</strong>
+								<ul>
+									{data.impacts
+										.filter((x) => x.entity === editing.entity)
+										.map((x) => (
+											<li key={x.title + x.intent}>
+												{x.title} · {x.intent}
+											</li>
+										))}
+								</ul>
+								<p>
+									This correction replaces current evidence. Previous pins stay
+									in history. For a later story event, create a separate
+									reference and use it only on later shots.
+								</p>
+							</>
+						)}
+						<label>
+							Profile name
+							<input
+								name="name"
+								required
+								maxLength={100}
+								defaultValue={editing?.name}
+								readOnly={!!editing}
+							/>
+						</label>
+						{panel.type === "style" ? (
+							<label>
+								Art direction
+								<textarea
+									name="direction"
+									required
+									maxLength={1200}
+									placeholder="Ink lines, cool shadows, amber window light"
+									defaultValue={editing?.value?.direction}
+								/>
+							</label>
+						) : panel.type === "output" ? (
+							<label>
+								Square PNG · supported by both routes
+								<select name="size" defaultValue={editing?.value?.width ?? 512}>
+									<option>512</option>
+									<option>1024</option>
+								</select>
+							</label>
+						) : (
+							<>
+								{editing?.revision && (
+									<Evidence
+										project={project}
+										name={editing.name}
+										context={editing.entity}
+										revision={editing.revision}
+										digest={String(editing.value?.digest)}
+									/>
+								)}
+								<label>
+									Synthetic PNG · up to 90 KB
+									<input
+										name="png"
+										type="file"
+										accept="image/png"
+										required={!!editing}
+									/>
+								</label>
+								{!editing && (
+									<p>
+										Leave empty to record a missing identity. Its shots will
+										wait for a reference.
+									</p>
+								)}
+							</>
+						)}
+						<button className="primary" type="submit">
+							{editing ? "Approve new revision" : "Save profile"}
+						</button>
+					</form>
+				) : panel === "shot" ? (
+					<form
+						onSubmit={(e) => {
+							e.preventDefault();
+							const f = new FormData(e.currentTarget),
+								style = String(f.get("style")),
+								output = String(f.get("output")),
+								references = f.getAll("reference").map(String);
+							void save(
+								{
+									kind: "shot",
+									shot: uid(),
+									paragraph: Number(f.get("paragraph")),
+									moment: data.moment,
+									intent: String(f.get("intent")),
+									style,
+									output,
+									references,
+									pins: [style, output, ...references].map(
+										(id) => entry(id)?.revision ?? null,
+									),
+								},
+								"Shot requirements saved. No simulation started.",
+							);
+						}}
+					>
+						<h3>Define a shot</h3>
+						<label>
+							Source paragraph
+							<select name="paragraph">
+								{d.text.split(/\r\n?|\n/).map(
+									(p, i) =>
+										p.trim() && (
+											<option key={paragraphKey(d.manuscript, i)} value={i}>
+												{i + 1} · {p}
+											</option>
+										),
+								)}
+							</select>
+						</label>
+						<label>
+							Shot intent
+							<textarea
+								name="intent"
+								required
+								maxLength={500}
+								placeholder="What should the reader see?"
+							/>
+						</label>
+						{types.slice(0, 2).map((type) => (
+							<label key={type}>
+								{type === "style" ? "Style" : "Output"}
+								<select name={type} required>
+									{profiles
+										.filter((x) => x.type === type)
+										.map((x) => (
+											<option key={x.entity} value={x.entity}>
+												{x.name} · v{x.number} · {describe(x.value)}
+											</option>
+										))}
+								</select>
+							</label>
+						))}
+						<h4>Required identities · up to seven</h4>
+						<p>
+							Choose every participant. Leave empty for an unoccupied setting.
+						</p>
+						{profiles
+							.filter((x) => x.type === "reference")
+							.map((x) => (
+								<label key={x.entity} className="tick">
+									<input type="checkbox" name="reference" value={x.entity} />
+									{x.name} · {x.number ? `v${x.number}` : "missing"}
+								</label>
+							))}
+						<button className="primary" type="submit">
+							Approve shot requirements
+						</button>
+					</form>
+				) : (
+					<>
+						<section className="library">
+							<h3>Project library</h3>
+							<div className="shelves">
+								{types.map((type) => (
+									<div key={type}>
+										<strong>
+											{type === "style"
+												? "Styles"
+												: type === "output"
+													? "Outputs"
+													: "Identities"}
+										</strong>
+										{profiles
+											.filter((x) => x.type === type)
+											.map((x) => (
+												<button
+													key={x.entity}
+													type="button"
+													onClick={() => open({ type, entity: x.entity })}
+												>
+													{x.name} · {x.number ? `v${x.number}` : "missing"}
+												</button>
+											))}
+										<button type="button" onClick={() => open({ type })}>
+											+ New {type}
+										</button>
+									</div>
+								))}
+							</div>
+						</section>
+						<div className="studioHead">
+							<h3>
+								Shot plan · {ready.length} of {shots.length} current
+							</h3>
+							<button
+								type="button"
+								disabled={
+									!profiles.some((x) => x.type === "style") ||
+									!profiles.some((x) => x.type === "output")
+								}
+								onClick={() => open("shot")}
+							>
+								Add shot
+							</button>
+						</div>
+						{!shots.length && (
+							<p>
+								Create a style and output, then add a shot from an approved
+								paragraph. Add an identity for each participant.
+							</p>
+						)}
+						{shots.map((x) => {
+							const id = x.context ?? "",
+								step = w?.steps.find((y) => y.context === id),
+								depends = steps.find((y) => y.context === id)?.requires ?? [];
+							return (
+								<section
+									className={`frame ${x.ready ? "" : "needs"}`}
+									key={x.id}
+								>
+									<small>
+										¶ {x.paragraph + 1}　·　
+										{x.ready ? (step?.status ?? "Ready") : "Review needed"}　·　
+										{x.compact
+											? "Compact · up to 4 references"
+											: "Wide · up to 7 references"}{" "}
+										+ review
+									</small>
+									<h3>{x.intent}</h3>
+									<blockquote>{x.quote}</blockquote>
+									{!x.ready && (
+										<p className="reason">
+											{x.changes.join(" · ") ||
+												"New evidence available. Check it before pinning."}
+										</p>
+									)}
+									{x.needs.map((n) => {
+										const p = entry(n.entity),
+											input = x.inputs.find(
+												(i) => i.entity === n.entity && i.kind === n.kind,
+											);
+										return (
+											<div
+												key={n.kind + n.entity + n.predicate}
+												className="pin"
+											>
+												<div>
+													<strong>{p?.name ?? n.kind}</strong> ·{" "}
+													{input ? describe(input.body.value) : "No pin"}{" "}
+													{input && <small>· {short(input.revision)}</small>}
+													{p && p.revision !== input?.revision && (
+														<p>
+															Current · {describe(p.value)} ·{" "}
+															{short(p.revision)}
+														</p>
+													)}
+													{input?.digest && x.ready && (
+														<Evidence
+															project={project}
+															context={id}
+															revision={input.revision}
+															name={p?.name ?? "Reference"}
+															digest={input.digest}
+															run="pin"
+														/>
+													)}
+													{!x.ready &&
+														p?.type === "reference" &&
+														p.revision && (
+															<Evidence
+																project={project}
+																context={p.entity}
+																revision={p.revision}
+																name={p.name}
+																digest={String(p.value?.digest)}
+															/>
+														)}
+												</div>
+												{p && (
+													<button
+														type="button"
+														onClick={() =>
+															open({ type: p.type, entity: p.entity })
+														}
+													>
+														{p.revision ? "Inspect" : "Repair"} {p.name}
+													</button>
+												)}
+											</div>
+										);
+									})}
+									{x.expected && !x.ready && (
+										<button
+											type="button"
+											className="primary"
+											onClick={() =>
+												save(
+													{
+														kind: "pin",
+														shot: x.id,
+														previous: x.context,
+														expected: x.expected ?? "",
+													},
+													"Current evidence pinned. Prepare a new plan.",
+												)
+											}
+										>
+											Pin reviewed evidence
+										</button>
+									)}
+									{x.ready && (
+										<>
+											<label className="tick">
+												<input
+													type="checkbox"
+													disabled={change}
+													checked={scope.includes(id)}
+													onChange={(e) =>
+														pick(
+															e.target.checked
+																? [...scope, id]
+																: scope.filter((c) => c !== id),
+														)
+													}
+												/>
+												Include in approval
+											</label>
+											{ready.length > 1 && (
+												<details>
+													<summary>
+														Requires final artwork from ·{" "}
+														{depends.map(who).join(", ") || "none"}
+													</summary>
+													{ready
+														.filter((y) => y.context !== id)
+														.map((y) => (
+															<label key={y.id} className="tick">
+																<input
+																	type="checkbox"
+																	disabled={change}
+																	checked={depends.includes(y.context ?? "")}
+																	onChange={(e) =>
+																		link({
+																			...deps,
+																			[x.id]: e.target.checked
+																				? [...depends, y.context ?? ""]
+																				: depends.filter(
+																						(d) => d !== y.context,
+																					),
+																		})
+																	}
+																/>
+																{y.intent}
+															</label>
+														))}
+												</details>
+											)}
+										</>
+									)}
+									{step?.reason && <p>{step.reason}</p>}
+									{step?.candidate && w && (
+										<Evidence
+											project={project}
+											run={w.id}
+											context={id}
+											candidate={step.candidate.id}
+											digest={step.candidate.digest}
+											name="Synthetic candidate"
+										/>
+									)}
+									<details>
+										<summary>Revision evidence</summary>
+										<p>Context {id || "pending"}</p>
+										{x.inputs.map((i) => (
+											<p key={i.revision}>
+												{i.kind} · {i.revision} · approval {i.event}
+											</p>
+										))}
+										{step && (
+											<p>
+												{step.proposal?.intent} · {step.manifest}
+											</p>
+										)}
+									</details>
+								</section>
+							);
+						})}
+						{!!shots.length && (
+							<section className="review">
+								<h3>
+									{w?.grant
+										? "Synthetic workflow"
+										: exact && match
+											? "Plan approved"
+											: "Review scope"}
+								</h3>
+								<p>Included · {scope.map(who).join(", ") || "none"}</p>
+								<p>
+									Omitted · {omitted.map((x) => x.intent).join(", ") || "none"}
+								</p>
+								<p>
+									Maximum {scope.length * 10} SIM · one attempt each · 10
+									minutes · no real charges
+								</p>
+								{w && (
+									<details>
+										<summary>
+											Plan {short(w.plan)} · version {w.version}
+										</summary>
+										<p>{w.plan}</p>
+										{w.steps.map((x) => (
+											<p key={x.context}>
+												{who(x.context)} · {x.route} · {x.status} · requires{" "}
+												{x.requires.map(who).join(", ") || "none"}
+											</p>
+										))}
+									</details>
+								)}
+								{polling && <p role="status">Checking workflow progress…</p>}
+								{w?.grant ? (
+									<>
+										<strong>
+											{w.budget.spent} SIM spent · {w.budget.held} held
+										</strong>
+										<p>
+											Review is a stopping point. No final selection or creative
+											correction is automatic.
+										</p>
+									</>
+								) : (
+									<>
+										{!complete && (
+											<p>
+												Include at least one current shot and all of its
+												prerequisites.
+											</p>
+										)}
+										{!match ? (
+											<button
+												type="button"
+												className="primary"
+												disabled={!steps.length || steps.length > 32}
+												onClick={() =>
+													save(
+														w
+															? { kind: "scope", ...common, steps }
+															: { kind: "start", key: uid(), steps },
+														"Preparing current shots. Review the proposal before approving.",
+													)
+												}
+											>
+												{w
+													? "Replace proposal and clear approval"
+													: "Prepare proposal"}
+											</button>
+										) : (
+											w?.plan &&
+											(!exact ? (
+												<button
+													type="button"
+													className="primary"
+													disabled={
+														!complete ||
+														scope.some(
+															(id) =>
+																!w.steps.find((y) => y.context === id)
+																	?.proposal,
+														)
+													}
+													onClick={() =>
+														save(
+															{ kind: "approvePlan", ...approved },
+															"Plan approved. No spending authorized.",
+														)
+													}
+												>
+													Approve {scope.length} of {shots.length} shots
+												</button>
+											) : (
+												<button
+													type="button"
+													className="primary"
+													disabled={!complete}
+													onClick={() =>
+														save(
+															{
+																kind: "simulate",
+																...approved,
+																expires: Date.now() + 600000,
+															},
+															"Synthetic grant recorded.",
+														)
+													}
+												>
+													Grant {scope.length * 10} SIM and start
+												</button>
+											))
+										)}
+									</>
+								)}
+							</section>
+						)}
+					</>
+				)}
+			</fieldset>
+		</section>
+	);
+}

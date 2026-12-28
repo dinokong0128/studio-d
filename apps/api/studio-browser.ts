@@ -1,0 +1,162 @@
+// Run after the web build with pnpm test:browser. Needs Playwright's Chromium.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import test from "node:test";
+import { chromium } from "playwright";
+import { client } from "@studio/infrastructure";
+const origin = `http://127.0.0.1:${process.env.WEB_PORT ?? 3000}`;
+
+test("Review a blocked artwork plan and recover the synthetic result", async (t) => {
+	// Closed first, because the web server waits for open pages before it stops.
+	const browser = await chromium.launch();
+	t.after(() => browser.close());
+	const temp = await mkdtemp(join(tmpdir(), "studio-browser-"));
+	const root = join(temp, "project");
+	const app = spawn(
+		process.execPath,
+		["apps/api/author-workspace.ts", "create", root, "Rain Atlas"],
+		{
+			env: { ...process.env, STUDIO_ARTWORK: "synthetic" },
+			stdio: ["ignore", "ignore", "inherit"],
+		},
+	);
+	const ended = once(app, "exit");
+	t.after(async () => {
+		try {
+			app.kill("SIGTERM");
+			await ended;
+			const { schema } = JSON.parse(
+				await readFile(join(root, "project.json"), "utf8"),
+			);
+			assert.match(schema, /^domain_[a-f0-9]{32}$/);
+			await client`drop schema ${client(schema)} cascade`;
+			await client`drop role ${client(schema)}`;
+		} finally {
+			await client.end();
+			await rm(temp, { recursive: true, force: true });
+		}
+	});
+	for (let attempt = 0; ; attempt++) {
+		if (await fetch(origin).catch(() => null)) break;
+		assert.ok(app.exitCode === null && attempt < 90, "Startup failed");
+		await delay(500);
+	}
+
+	const page = await browser.newPage({
+		viewport: { width: 1280, height: 900 },
+	});
+	page.setDefaultTimeout(20000);
+	page.on("dialog", (d) => d.accept());
+	page.on("pageerror", (e) => console.error(e.message));
+	const button = (name: string) =>
+		page.getByRole("button", { name, exact: true });
+	const click = async (name: string) => {
+		await button(name).click();
+	};
+	const capture = async (name: string) => {
+		if (process.env.STUDIO_EVIDENCE)
+			await page.screenshot({
+				path: join(process.env.STUDIO_EVIDENCE, `${name}.png`),
+			});
+	};
+	try {
+		await page.goto(origin);
+		await click("New chapter");
+		await page.locator("input[name=title]").fill("A light on the pier");
+		await page
+			.locator("textarea[name=text]")
+			.fill(
+				"At dusk the keeper lit the lantern.\nAbove the pier, a heron circled.",
+			);
+		await click("Save draft");
+		await click("Approve saved version");
+		await button("Artwork Studio").focus();
+		await page.keyboard.press("Enter");
+		for (const [kind, name] of [
+			["style", "Harbor ink"],
+			["output", "Square"],
+			["reference", "Keeper"],
+		]) {
+			await click(`+ New ${kind}`);
+			await page.getByLabel("Profile name").fill(name);
+			if (kind === "style")
+				await page.getByLabel("Art direction").fill("Blue ink on ivory");
+			await click("Save profile");
+		}
+		await click("Add shot");
+		await page.getByLabel("Shot intent").fill("Keeper raises the lantern");
+		await page.getByLabel(/Keeper · missing/).check();
+		await click("Approve shot requirements");
+		await button("Repair Keeper").waitFor();
+		await capture("blocked");
+		await click("Repair Keeper");
+		const png = await page.evaluate(() => {
+			const c = document.createElement("canvas");
+			c.width = c.height = 128;
+			const g = c.getContext("2d");
+			if (!g) throw Error();
+			g.fillStyle = "#174d55";
+			g.fillRect(0, 0, 128, 128);
+			g.fillStyle = "#ffd377";
+			g.beginPath();
+			g.arc(64, 64, 37, 0, Math.PI * 2);
+			g.fill();
+			g.fillStyle = "#174d55";
+			g.font = "bold 38px sans-serif";
+			g.fillText("K", 50, 77);
+			return c.toDataURL().split(",")[1];
+		});
+		await page.locator("input[type=file]").setInputFiles({
+			name: "keeper.png",
+			mimeType: "image/png",
+			buffer: Buffer.from(png, "base64"),
+		});
+		await click("Approve new revision");
+		await click("Pin reviewed evidence");
+		const img = page.getByAltText("Keeper", { exact: true });
+		await img.waitFor();
+		assert.equal(
+			await img.evaluate((e) => (e as HTMLImageElement).naturalWidth),
+			128,
+		);
+		await click("Inspect Harbor ink");
+		await page
+			.getByLabel("Art direction")
+			.fill("Deep blue ink, warm amber light");
+		await click("Approve new revision");
+		await page.getByText("style version changed").waitFor();
+		await click("Pin reviewed evidence");
+		await click("Prepare proposal");
+		await button("Approve 1 of 1 shots").waitFor();
+		await page.locator(".frame").scrollIntoViewIfNeeded();
+		await capture("desktop");
+		await page.setViewportSize({ width: 390, height: 844 });
+		const room = page.locator(".artRoom");
+		assert.ok(
+			await room.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+		);
+		await page
+			.locator(".frame")
+			.evaluate((el) => el.scrollIntoView({ block: "start" }));
+		await capture("narrow");
+		await click("Approve 1 of 1 shots");
+		await click("Grant 10 SIM and start");
+		await page.getByText(/7 SIM spent/).waitFor();
+		await page.reload();
+		await page.getByText(/7 SIM spent/).waitFor();
+		await page
+			.getByAltText("Synthetic candidate", { exact: true })
+			.waitFor({ timeout: 40000 });
+		await page.locator(".review").evaluate((el) => el.scrollIntoView());
+		await capture("result");
+	} catch (e) {
+		await capture("failure");
+		console.error((await page.locator("body").innerText()).slice(-1100));
+		throw e;
+	}
+});

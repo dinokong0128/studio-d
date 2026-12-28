@@ -2,6 +2,7 @@
 import { useEffect, useState, useRef, type ReactNode } from "react";
 import type { AuthorSheet, AuthorCommand } from "@studio/contracts";
 import { boardClient, unconfirmed } from "./board-client.ts";
+import { Studio } from "./studio.tsx";
 const api = boardClient();
 
 export function ChapterEditor({
@@ -17,6 +18,17 @@ export function ChapterEditor({
 	close: () => void;
 	refresh: (unconfirmed?: string) => void;
 }) {
+	const [art, showArt] = useState(false);
+	function toggle(on: boolean) {
+		showArt(on);
+		if (on)
+			sessionStorage.setItem(
+				`studio/${project}`,
+				unit ?? sheet?.draft?.unit ?? "",
+			);
+		else sessionStorage.removeItem(`studio/${project}`);
+		dialog.current?.scrollTo({ top: 0 });
+	}
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [sheet, setSheet] = useState<AuthorSheet>();
 	const [dirty, setDirty] = useState(false);
@@ -35,7 +47,16 @@ export function ChapterEditor({
 		api
 			.sheet(project, unit)
 			.then((s) => {
-				if (active) setSheet(s);
+				if (active) {
+					setSheet(s);
+					if (
+						s.studio &&
+						s.draft?.approved &&
+						unit &&
+						sessionStorage.getItem(`studio/${project}`) === unit
+					)
+						showArt(true);
+				}
 			})
 			.catch((e) => {
 				if (active) setError(e.message);
@@ -79,8 +100,13 @@ export function ChapterEditor({
 		}
 	}
 	const dismiss = () => {
-		if (!busy && (!dirty || window.confirm("Discard unsaved chapter changes?")))
+		if (
+			!busy &&
+			(!dirty || window.confirm("Discard unsaved chapter changes?"))
+		) {
+			toggle(false);
 			close();
+		}
 	};
 	async function submit(change: AuthorCommand["change"]) {
 		setBusy(true);
@@ -124,27 +150,58 @@ export function ChapterEditor({
 	const note = reason.trim();
 	return (
 		<dialog
-			className="chapter"
+			className={art ? "chapter artRoom" : "chapter"}
 			ref={dialog}
-			aria-label="Chapter editor"
+			aria-label={art ? "Artwork Studio" : "Chapter editor"}
 			onCancel={(e) => {
 				e.preventDefault();
 				dismiss();
 			}}
 		>
 			<div className="bar">
-				<strong>{d ? "Edit chapter" : "New chapter"}</strong>
+				<strong>
+					{art ? "Artwork Studio" : d ? "Edit chapter" : "New chapter"}
+				</strong>
+				{art ? (
+					<button
+						type="button"
+						onClick={() => {
+							toggle(false);
+							void api
+								.sheet(project, d?.unit)
+								.then(show)
+								.catch((e) => setError(e.message));
+						}}
+					>
+						Chapter
+					</button>
+				) : (
+					sheet?.studio &&
+					d?.approved && (
+						<button
+							type="button"
+							disabled={busy || dirty}
+							onClick={() => toggle(true)}
+						>
+							Artwork Studio
+						</button>
+					)
+				)}
 				<button type="button" disabled={busy} onClick={dismiss}>
 					Close
 				</button>
 			</div>
-			<small>
-				SYNTHETIC WORKSPACE　 /　 {d?.approved ? "APPROVED" : "DRAFT"}
-			</small>
+			{!art && (
+				<small>
+					SYNTHETIC WORKSPACE　 /　 {d?.approved ? "APPROVED" : "DRAFT"}
+				</small>
+			)}
 			{warning}
-			{notice && <p role="status">{notice}</p>}
+			{!art && notice && <p role="status">{notice}</p>}
 			{error && <p role="alert">{error}</p>}
-			{sheet ? (
+			{art && d?.approved && sheet?.studio ? (
+				<Studio project={project} d={d} refresh={refresh} />
+			) : sheet ? (
 				<fieldset disabled={busy} key={version}>
 					{newer && (
 						<details open>
