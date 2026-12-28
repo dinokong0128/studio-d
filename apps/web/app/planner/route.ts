@@ -10,9 +10,17 @@ export async function POST(request: Request) {
 		return deny();
 	const { action, payload } = await request.json();
 	if (
-		!["read", "unit", "move", "sheet", "edit", "backup", "settle"].includes(
-			action,
-		)
+		![
+			"read",
+			"unit",
+			"move",
+			"sheet",
+			"edit",
+			"backup",
+			"settle",
+			"studio",
+			"image",
+		].includes(action)
 	)
 		return deny();
 	const session = sessions().find((x) => x.project === payload?.project);
@@ -31,6 +39,20 @@ export async function POST(request: Request) {
 			signal: AbortSignal.timeout(10000),
 		},
 	);
+	if (
+		action === "image" &&
+		api.ok &&
+		api.headers.get("content-type") === "image/png"
+	)
+		return new Response(api.body, {
+			headers: {
+				"Content-Type": "image/png",
+				"Cache-Control": "private, no-store",
+				"X-Content-Type-Options": "nosniff",
+				"Cross-Origin-Resource-Policy": "same-origin",
+				"Content-Security-Policy": "default-src 'none'; sandbox",
+			},
+		});
 	return new Response(api.body, {
 		status: api.status,
 		headers: {

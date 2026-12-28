@@ -164,6 +164,7 @@ export const imageRequest = z.strictObject({
 	context: id,
 	digest: z.string().regex(/^[a-f0-9]{64}$/),
 	target: z.discriminatedUnion("kind", [
+		z.strictObject({ kind: z.literal("profile"), revision: id }),
 		z.strictObject({ kind: z.literal("reference"), revision: id }),
 		z.strictObject({ kind: z.literal("candidate"), run: id, candidate: id }),
 	]),
@@ -172,6 +173,8 @@ export async function readImage(
 	service: Service,
 	{ context, target, digest }: z.infer<typeof imageRequest>,
 ) {
+	if (target.kind === "profile")
+		return service.profileBytes(context, target.revision, digest);
 	if (target.kind === "reference")
 		return service.referenceBytes(context, target.revision, digest);
 	const bytes = await service.candidateBytes(

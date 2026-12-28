@@ -382,6 +382,24 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			};
 		});
 	}
+	async function profileBytes(
+		entity: string,
+		revision: string,
+		digest: string,
+	) {
+		return transaction(false, async (tx) => {
+			const [row] =
+				await tx`select from effective_revision r join knowledge_claim k on k.artifact_id=r.artifact_id join creative_entity e on e.id=k.subject_entity
+ where e.id=${entity} and e.kind='studio/reference' and k.predicate='reference' and r.revision_id=${revision} and r.decision='approve'
+ and r.body#>>'{value,type}'='reference' and r.body#>>'{value,mime}'='image/png' and r.body#>>'{value,digest}'=${digest}`;
+			requireThat(row);
+			const bytes = await (await blobs(tx, session.scope, session.root)).read(
+				digest,
+			);
+			requireThat(image(bytes, digest));
+			return bytes;
+		});
+	}
 	async function referenceBytes(
 		context: string,
 		revision: string,
@@ -1654,6 +1672,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 		inspect,
 		candidateBytes,
 		referenceBytes,
+		profileBytes,
 		control,
 		next,
 		recover,

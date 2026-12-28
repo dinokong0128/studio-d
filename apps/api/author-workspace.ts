@@ -1,3 +1,4 @@
+import { artwork } from "../../packages/infrastructure/artwork.ts";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -31,7 +32,17 @@ async function run() {
 	if (!d) throw Error("Expected create, open, backup or recover");
 	const token = randomUUID(),
 		grants = new Map<string, Grant>();
+	const service =
+		process.env.STUDIO_ARTWORK === "synthetic"
+			? await artwork({
+					scope: d.scope,
+					root,
+					setup: d.setup,
+					active: () => grants.has(token),
+				})
+			: undefined;
 	grants.set(token, {
+		service,
 		scope: d.scope,
 		board: "main",
 		continuity: d.continuity,
@@ -44,6 +55,7 @@ async function run() {
 	const app = await server(probe, grants);
 	const port = process.env.WEB_PORT ?? "3000";
 	try {
+		await service?.work();
 		await app.listen({ host: "127.0.0.1", port: config.API_PORT });
 		const web = spawn(
 			process.execPath,
@@ -81,6 +93,7 @@ async function run() {
 	} finally {
 		grants.clear();
 		await app.close();
+		await service?.close();
 	}
 }
 try {
