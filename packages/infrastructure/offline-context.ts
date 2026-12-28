@@ -187,46 +187,71 @@ export async function offlineHandoff(
 		// Re-authorize in this transaction. Hold the F1 project fence through
 		// synchronous simulation only. Never perform network I/O under this lock.
 		const live = await contexts(transaction, owner, root);
-		const saved = await live.history(context);
-		// Resolve only the sealed inputs we will use. A missing explicitly
-		// omitted optional image cannot invalidate unrelated evidence. Never
-		// fill freed budget with a different optional claim.
-		const omit = expected.selection.omit;
-		const retained = saved.inputs.filter(
-			({ need, evidence: pins }) =>
-				need.required ||
-				need.kind !== "reference" ||
-				!pins.length ||
-				!pins.every((row) => omit.includes(evidence.parse(row).revision)),
+		const checked = await inspectMaterial(
+			transaction,
+			owner,
+			root,
+			live,
+			context,
+			expected.manifest,
+			expected.work,
+			expected.selection,
 		);
-		const shot = { ...saved.shot, needs: retained.map((i) => i.need) };
-		const fresh = await live.resolve(shot);
-		if (
-			fresh.reasons.some(
-				(reason) =>
-					reason.endsWith("bytes unavailable") ||
-					reason === "source hash changed",
-			) ||
-			fresh.omitted.some((reason) => reason.endsWith("bytes unavailable"))
-		)
-			return { status: "blocked", error: "evidence", calls: 0 } as const;
-		if (
-			seal(saved) !== expected.manifest ||
-			!fresh.manifest ||
-			seal(fresh.manifest) !==
-				seal({ ...saved, shot, inputs: retained, omitted: [] })
-		)
-			return { status: "blocked", error: "stale", calls: 0 } as const;
-		const store = await blobs(transaction, owner, root);
-		let input: Material;
-		try {
-			input = await materialize(saved, store, expected.work, omit);
-		} catch (error) {
-			if (!(error instanceof EvidenceError || error instanceof z.ZodError))
-				throw error;
-			return { status: "blocked", error: "evidence", calls: 0 } as const;
-		}
+		if (checked.status === "blocked") return checked;
+		const input = checked.input;
 		return simulate(expected, input, injection, fake);
 	}
 	return { assignment: structuredClone(expected), execute };
+}
+
+export async function inspectMaterial(
+	transaction: TransactionSql,
+	owner: Scope,
+	root: string,
+	live: Context,
+	context: string,
+	manifestHash: string,
+	work: Assignment["work"],
+	selection: Assignment["selection"],
+) {
+	const saved = await live.history(context);
+	// Resolve only the sealed inputs we will use. A missing explicitly
+	// omitted optional image cannot invalidate unrelated evidence. Never
+	// fill freed budget with a different optional claim.
+	const omit = selection.omit;
+	const retained = saved.inputs.filter(
+		({ need, evidence: pins }) =>
+			need.required ||
+			need.kind !== "reference" ||
+			!pins.length ||
+			!pins.every((row) => omit.includes(evidence.parse(row).revision)),
+	);
+	const shot = { ...saved.shot, needs: retained.map((i) => i.need) };
+	const fresh = await live.resolve(shot);
+	if (
+		fresh.reasons.some(
+			(reason) =>
+				reason.endsWith("bytes unavailable") ||
+				reason === "source hash changed",
+		) ||
+		fresh.omitted.some((reason) => reason.endsWith("bytes unavailable"))
+	)
+		return { status: "blocked", error: "evidence", calls: 0 } as const;
+	if (
+		seal(saved) !== manifestHash ||
+		!fresh.manifest ||
+		seal(fresh.manifest) !==
+			seal({ ...saved, shot, inputs: retained, omitted: [] })
+	)
+		return { status: "blocked", error: "stale", calls: 0 } as const;
+	const store = await blobs(transaction, owner, root);
+	let input: Material;
+	try {
+		input = await materialize(saved, store, work, omit);
+	} catch (error) {
+		if (!(error instanceof EvidenceError || error instanceof z.ZodError))
+			throw error;
+		return { status: "blocked", error: "evidence", calls: 0 } as const;
+	}
+	return { status: "ready", input } as const;
 }

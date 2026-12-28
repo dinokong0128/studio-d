@@ -37,6 +37,7 @@ const inventory = [
 	"source_attachment",
 	"source_span",
 	"shot_attempt",
+	"artwork_history",
 ] as const;
 type Table = (typeof inventory)[number];
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
@@ -409,6 +410,24 @@ async function loadArchive(
 				await insert(table, initial);
 				for (const line of ordered.slice(initial.length))
 					await insert(table, [line]);
+				continue;
+			}
+			if (table === "artwork_history") {
+				// Keep PNG-bearing JSON batches small under the normal statement
+				// timeout. All batches still share this restore transaction.
+				let batch: string[] = [];
+				let size = 0;
+				for (const line of graph[table]) {
+					const bytes = Buffer.byteLength(line);
+					if (size + bytes > 2 * 1024 * 1024) {
+						await insert(table, batch);
+						batch = [];
+						size = 0;
+					}
+					batch.push(line);
+					size += bytes;
+				}
+				await insert(table, batch);
 				continue;
 			}
 			if (table !== "revision") {

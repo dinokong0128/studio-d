@@ -11,7 +11,7 @@
     "worker": "node apps/worker/main.ts",
     "web": "pnpm --filter @studio/web dev",
     "migrate": "node packages/infrastructure/migrate.ts",
-    "test": "node --test apps/api/*.test.ts packages/infrastructure/*.test.ts && node --test apps/api/author-load.ts",
+    "test": "node --test --test-concurrency=2 apps/api/*.test.ts packages/infrastructure/*.test.ts && node --test apps/api/author-load.ts",
     "test:browser": "node --test apps/api/author-browser.ts",
     "lint": "biome lint apps/*/*.ts apps/web/app packages",
     "typecheck": "tsc --noEmit",

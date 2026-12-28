@@ -10,13 +10,14 @@ import { authorize, type Scope } from "./manuscript.ts";
 export async function fixture(
 	t: Pick<TestContext, "after">,
 	destination?: Scope,
+	keepOpen = false,
 ) {
 	const pool = await createSyntheticSchema(destination);
 	t.after(async () => {
 		try {
 			await pool.drop();
 		} finally {
-			if (!destination) await client.end();
+			if (!destination && !keepOpen) await client.end();
 		}
 	});
 	return pool;
