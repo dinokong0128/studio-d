@@ -1150,3 +1150,81 @@ test("full reference capacity blocks only that shot on reopen", async (t) => {
 	await f.act({ kind: "archive" });
 	assert.deepEqual(f.calls, [f.b]);
 });
+
+test("live prepared worker cannot use the replacement claim", async (t) => {
+	let old = true,
+		release!: () => void,
+		claimed!: () => void,
+		other!: Promise<boolean>;
+	const gate = new Promise<void>((r) => {
+			release = r;
+		}),
+		ready = new Promise<void>((r) => {
+			claimed = r;
+		});
+	const f = await setupRun(t, {
+		async checkpoint(p) {
+			if (p === "claim" && !old) {
+				claimed();
+				await gate;
+			}
+			if (p !== "prepared" || !old) return;
+			old = false;
+			await f.act({ kind: "scope", steps: [{ ...f.steps[0], route: "wide" }] });
+			await f.drain();
+			await f.grant();
+			other = f.next();
+			await Promise.race([ready, other]);
+		},
+	});
+	await f.grant();
+	try {
+		await f.next();
+		assert.equal((await f.step()).status, "claimed");
+		assert.equal(f.calls.length, 0);
+	} finally {
+		release();
+		await other;
+	}
+	await f.drain();
+	assert.deepEqual(f.calls, [f.a]);
+	assert.equal((await f.step()).status, "review");
+	assert.deepEqual(
+		(await f.read()).history
+			.filter((h) => h.kind === "admitted")
+			.map((h) => h.evidence.request.route ?? h.evidence.request.model),
+		["wide/1"],
+	);
+});
+
+test("second reopen preserves paid shot and isolates its duplicate through archive", async (t) => {
+	const f = await setupRun(t),
+		dup = uuid();
+	await f.prepare(dup);
+	await f.act({
+		kind: "scope",
+		steps: [f.steps[0], { ...f.steps[0], context: dup }, f.steps[1]],
+	});
+	await assert.rejects(f.next(), /Duplicate shot/);
+	const reopen = async () => {
+		await f.act({ kind: "cancel" });
+		await f.act({ kind: "reopen" });
+		await f.drain();
+	};
+	await reopen();
+	await f.grant();
+	await f.drain();
+	const paid = await f.choice();
+	await reopen();
+	assert.deepEqual(await f.choice(), paid);
+	assert.equal((await f.read()).budget.spent, 7);
+	assert.equal((await f.step(1)).reason, "Duplicate shot");
+	await f.grant([f.b]);
+	await f.drain();
+	await f.act({
+		kind: "select",
+		choices: [paid, { context: dup, exclude: true }, await f.choice(2)],
+	});
+	await f.act({ kind: "archive" });
+	assert.deepEqual(f.calls, [f.a, f.b]);
+});

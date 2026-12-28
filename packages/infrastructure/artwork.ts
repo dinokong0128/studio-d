@@ -458,18 +458,20 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 		requireThat(mapping.size === (input.replacements?.length ?? 0));
 		for (const context of mapping.keys()) find(r, context);
 		const updates = new Map<string, Step>();
-		const plannedShots = new Set<string>();
+		// Reserve retained identities before previewing any replacements, regardless of list order.
+		const keep = (x: Step) =>
+			!mapping.has(x.context) &&
+			(!reopen ||
+				(!changed &&
+					(["selected", "review", "excluded"].includes(x.status) ||
+						x.attempts.some((a) => a.candidate && !a.invalidated))));
+		const plannedShots = new Set(
+			s.steps.flatMap((x) => (keep(x) && x.shot ? [x.shot] : [])),
+		);
 		for (const x of s.steps) {
 			if (!reopen && !mapping.has(x.context)) continue;
 			requireThat(!["unknown", "admitted"].includes(x.status));
-			if (
-				reopen &&
-				!changed &&
-				!mapping.has(x.context) &&
-				(["selected", "review", "excluded"].includes(x.status) ||
-					x.attempts.some((a) => a.candidate && !a.invalidated))
-			)
-				continue;
+			if (keep(x)) continue;
 			if (!reopen)
 				requireThat(x.status === "blocked" || x.status === "excluded");
 			const next = mapping.get(x.context) ?? x.context;
@@ -1211,10 +1213,13 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			await lab.checkpoint?.("prepared", context);
 			const admission = await transaction(true, async (tx) => {
 				const r = await load(tx, run),
-					x = find(r, context),
+					x = r.state.steps.find((step) => step.context === context),
 					g = r.state.grant;
 				const time = await clock(tx);
 				if (
+					// Scope replacement can reuse both counters. Only the live claim owns admission.
+					!x ||
+					x.claim !== attempt ||
 					x.epoch !== fence ||
 					x.status !== "claimed" ||
 					x.generation !== generation ||
