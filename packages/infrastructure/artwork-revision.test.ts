@@ -848,13 +848,15 @@ test("persistent edits stop automatic retries and a fresh grant restores an unse
 		},
 	});
 	await f.grant([f.a], { attempts: 1 });
-	for (let i = 0; i < 6; i++) {
+	for (let i = 0; i < 10; i++) {
 		await f.drain();
-		if ((await f.step()).status === "blocked") break;
-		await wait(1150);
+		const x = await f.step();
+		if (x.status === "blocked") break;
+		await wait(Math.max(150, x.after - Date.now() + 150));
 	}
 	assert.equal((await f.step()).status, "blocked");
 	assert.equal(f.calls.length, 0);
+	assert.equal((await f.step()).attempts.length, 6);
 	edits = false;
 	await f.grant([f.a], { attempts: 1 });
 	await f.drain();
@@ -982,10 +984,15 @@ for (const phase of ["stored", "quarantined", "requested", "refused"])
 		assert.ok(original.candidate);
 		const calls = f.calls.length;
 		await f.act({ kind: "cancel" });
-		await f.drain();
+		if (phase !== "stored") await f.drain();
 		await f.act({ kind: "reopen" });
+		if (phase === "stored")
+			assert.equal((await f.step()).attempts[0].status, "quarantined");
+		if (phase === "requested")
+			assert.equal((await f.step()).correction, undefined);
 		await f.drain();
 		await f.grant([f.a], { cap: 7 });
+		if (phase === "requested") assert.equal((await f.step()).status, "blocked");
 		await f.drain();
 		const paid = (await f.step()).attempts[0];
 		assert.equal(paid?.candidate?.id, original.candidate.id);
@@ -1227,4 +1234,204 @@ test("second reopen preserves paid shot and isolates its duplicate through archi
 	});
 	await f.act({ kind: "archive" });
 	assert.deepEqual(f.calls, [f.a, f.b]);
+});
+
+test("rechecked paid shot permits a technical retry of its owner correction", async (t) => {
+	let pause = true;
+	const f = await setupRun(t, {
+		fault: (_, n) => (n === 1 ? "defect" : n === 2 ? "technical" : undefined),
+		async checkpoint(p) {
+			if (p === "accepted" && pause) {
+				pause = false;
+				await f.act({ kind: "pause" });
+			}
+		},
+	});
+	await f.grant([f.a], { attempts: 2 });
+	await f.drain();
+	await f.act({ kind: "resume" });
+	await f.act({ kind: "cancel" });
+	await f.act({ kind: "reopen" });
+	await f.grant([f.a], { attempts: 2 });
+	await f.act({
+		kind: "recheck",
+		context: f.a,
+		attempt: (await f.step()).attempts[0].id,
+	});
+	await f.drain();
+	await f.correct();
+	await f.drain();
+	assert.equal((await f.step()).reason, "exhausted");
+	await f.grant();
+	await f.drain();
+	assert.equal((await f.step()).status, "review");
+	assert.equal(f.calls.length, 3);
+	await f.act({
+		kind: "select",
+		choices: [await f.choice(0, 2), { context: f.b, exclude: true }],
+	});
+	await f.act({ kind: "archive" });
+});
+
+test("three unrelated saves recover without renewing approval", async (t) => {
+	let edits = 0;
+	const f = await setupRun(t, {
+		async checkpoint(p) {
+			if (p === "prepared" && edits < 3) {
+				edits++;
+				await f.run(f.s, async (tx) => {
+					await tx`update project set planner_epoch=planner_epoch+1`;
+				});
+			}
+		},
+	});
+	await f.grant([f.a], { attempts: 1 });
+	for (let n = 0; n < 6; n++) {
+		await f.drain();
+		const x = await f.step();
+		if (x.status !== "ready") break;
+		await wait(Math.max(100, x.after - Date.now() + 100));
+	}
+	assert.equal(edits, 3);
+	assert.equal((await f.step()).status, "review");
+	assert.deepEqual(f.calls, [f.a]);
+});
+
+test("late unsent release follows the same shot across context changes", async (t) => {
+	let once = true;
+	const f = await setupRun(t, {
+		async checkpoint(p) {
+			if (p !== "admission" || !once) return;
+			once = false;
+			await f.act({ kind: "cancel" });
+			const id = (await f.step()).attempts[0].id;
+			await f.act({
+				kind: "reconcile",
+				context: f.a,
+				attempt: id,
+				decision: "chargeMaximum",
+				reason: "pending",
+			});
+			await assert.rejects(
+				f.act({
+					kind: "reconcile",
+					context: f.a,
+					attempt: id,
+					decision: "releaseUnsent",
+					reason: "no proof",
+				}),
+			);
+			const next = uuid();
+			await f.prepare(next);
+			await f.act({ kind: "reopen", replacements: [{ context: f.a, next }] });
+			await f.act({ kind: "cancel" });
+			await f.act({ kind: "reopen" });
+		},
+	});
+	await f.grant([f.a], { attempts: 1 });
+	await f.drain();
+	const r = await f.read();
+	const proof = r.history.find((h) => h.kind === "late");
+	assert.ok(proof?.evidence.unsent);
+	assert.equal((await f.step()).prior, 1);
+	const cmd = {
+		kind: "reconcile",
+		context: f.a,
+		attempt: proof.cause,
+		decision: "releaseUnsent",
+		reason: "verified",
+	};
+	await f.act(cmd);
+	await assert.rejects(f.act(cmd));
+	const step = await f.step();
+	assert.equal(step.prior, 0);
+	await f.grant([step.context as typeof f.a], { attempts: 1 });
+	await f.drain();
+	assert.equal((await f.step()).status, "review");
+	assert.deepEqual(f.calls, [step.context]);
+});
+
+test("late overrun freezes a second worker between admission and send", async (t) => {
+	let once = true,
+		resume!: () => void,
+		reached!: () => void,
+		second!: Promise<boolean>;
+	const hold = new Promise<void>((r) => {
+			resume = r;
+		}),
+		ready = new Promise<void>((r) => {
+			reached = r;
+		});
+	const f = await setupRun(t, {
+		fault: (id) => (id === f.a ? "overrun" : undefined),
+		async checkpoint(p, id) {
+			if (p === "admission" && id === f.b) {
+				reached();
+				await hold;
+			}
+			if (p !== "accepted" || id !== f.a || !once) return;
+			once = false;
+			await f.act({ kind: "cancel" });
+			await f.act({
+				kind: "reconcile",
+				context: f.a,
+				attempt: (await f.step()).attempts[0].id,
+				decision: "chargeMaximum",
+				reason: "pending",
+			});
+			await f.act({ kind: "reopen" });
+			await f.grant([f.b]);
+			second = f.next();
+			await Promise.race([ready, second]);
+		},
+	});
+	await f.grant();
+	try {
+		await f.next();
+		assert.equal((await f.step(1)).status, "admitted");
+		assert.equal((await f.read()).budget.frozen, true);
+	} finally {
+		resume();
+		await second;
+	}
+	assert.deepEqual(f.calls, [f.a]);
+	await f.drain();
+	const id = (await f.read()).history.find((h) => h.kind === "late")?.cause;
+	await assert.rejects(f.grant([f.b]), /Settle late overrun/);
+	await f.act({
+		kind: "reconcile",
+		context: f.a,
+		attempt: id,
+		decision: "chargeRecorded",
+		reason: "receipt",
+	});
+	await f.grant([f.b], { acknowledge: [id] });
+	await f.drain();
+	assert.deepEqual(f.calls, [f.a, f.b]);
+	assert.equal((await f.read()).budget.spent, 19);
+});
+
+test("invalidated unsent dependent stops at the changed prerequisite", async (t) => {
+	const f = await setupRun(
+		t,
+		{
+			fault: () => "defect",
+			async checkpoint(p, id) {
+				if (p === "admission" && id === f.b)
+					await f.act({ kind: "select", choices: [await f.choice()] });
+			},
+		},
+		"dependent",
+	);
+	await f.grant([f.a, f.b]);
+	await f.drain();
+	await f.correct();
+	await f.drain();
+	await f.act({ kind: "select", choices: [await f.choice(0, 1)] });
+	await f.drain();
+	const b = await f.step(1);
+	assert.equal(b.reason, "prerequisite changed");
+	assert.equal(b.attempts[0].status, "unsent");
+	assert.deepEqual(f.calls, [f.a, f.a]);
+	assert.equal((await f.read()).budget.held, 0);
 });

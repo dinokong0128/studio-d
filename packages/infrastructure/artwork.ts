@@ -98,6 +98,7 @@ type Attempt = {
 	rechecking?: boolean;
 	acknowledged?: string;
 	accounted?: number;
+	releasedUnsent?: boolean;
 	pendingOverrun?: number;
 	grantKey?: string;
 	status:
@@ -116,6 +117,7 @@ type Attempt = {
 };
 type Step = Intent & {
 	prior?: number;
+	priorPending?: string[];
 	refreshes?: number;
 	retained?: boolean;
 	shot?: string;
@@ -209,7 +211,8 @@ function attempts(state: State) {
 }
 function used(x: Step) {
 	return (
-		(x.prior ?? 0) + x.attempts.filter((a) => a.status !== "unsent").length
+		(x.prior ?? 0) +
+		x.attempts.filter((a) => a.status !== "unsent" && !a.releasedUnsent).length
 	);
 }
 function total(state: State) {
@@ -410,8 +413,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			return;
 		}
 		x.refreshes = (x.refreshes ?? 0) + 1;
-		if (x.refreshes > 2) block(x, "inputs keep changing");
-		else await dispatch(tx, r, x, x.refreshes - 1);
+		// Allow a short burst of unrelated edits, but bound repeated preparation work.
+		const delay = [0, 1, 3, 7, 15][x.refreshes - 1];
+		if (delay === undefined) block(x, "inputs keep changing");
+		else await dispatch(tx, r, x, delay);
 	}
 	async function propagate(tx: Tx, r: Art) {
 		let changed = false;
@@ -494,6 +499,13 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				until: 0,
 				attempts: [],
 				prior: used(x),
+				// Follow provisional charges across context changes without guessing by shot or route.
+				priorPending: [
+					...(x.priorPending ?? []),
+					...x.attempts
+						.filter((a) => a.accounted !== undefined)
+						.map((a) => a.id),
+				],
 				corrections: x.corrections,
 			};
 			const p = await preview(tx, session, fresh, r.id, key).catch(
@@ -757,11 +769,24 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						closed && late?.evidence.unsent === true && !late.evidence.receipt,
 					);
 					delete a.accounted;
+					a.releasedUnsent = true;
 					a.actual = 0;
 				} else {
 					requireThat(open);
 					requireThat(!late?.evidence.receipt, "Use recorded charge");
 					a.accounted = a.held;
+				}
+				const successor = s.steps.find((step) =>
+					step.priorPending?.includes(a.id),
+				);
+				if (successor) {
+					if (a.releasedUnsent) {
+						requireThat(successor.prior && successor.prior > 0);
+						successor.prior--;
+					}
+					successor.priorPending = successor.priorPending?.filter(
+						(id) => id !== a.id,
+					);
 				}
 				a.held = 0;
 				a.status = "closed";
@@ -931,6 +956,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							a.candidate,
 					);
 					await verifyBytes(tx, r, a);
+					delete x.retained;
 					a.rechecking = true;
 					a.status = "stored";
 					x.status = "stored";
