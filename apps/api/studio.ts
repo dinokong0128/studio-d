@@ -75,6 +75,14 @@ export const studioQuery = z.strictObject({
 		z.strictObject({ kind: z.literal("start"), key: id, steps }),
 		z.strictObject({ kind: z.literal("scope"), ...run, steps }),
 		z.strictObject({
+			kind: z.literal("replan"),
+			...run,
+			replacements: z
+				.array(z.strictObject({ context: id, next: id }))
+				.min(1)
+				.max(32),
+		}),
+		z.strictObject({
 			kind: z.literal("approvePlan"),
 			...run,
 			plan: z.string().length(64),

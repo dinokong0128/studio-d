@@ -84,9 +84,11 @@ function Evidence({
 	) : url ? (
 		<details className="proof">
 			<summary>
+				{/* biome-ignore lint/performance/noImgElement: Private object URLs must stay in this tab. */}
 				<img src={url} alt={name} onError={() => set("failed")} />
 				Enlarge {name}
 			</summary>
+			{/* biome-ignore lint/performance/noImgElement: Inspect original bytes without proxy transformation. */}
 			<img src={url} alt={`${name} enlarged`} />
 			<small>SHA-256 {digest}</small>
 		</details>
@@ -234,17 +236,20 @@ export function Studio({
 	const entry = (entity: string) => profiles.find((p) => p.entity === entity);
 	const who = (id: string) =>
 		shots.find((x) => x.context === id)?.intent ??
+		w?.steps.find((x) => x.context === id)?.proposal?.intent ??
 		`Previous evidence ${short(id)}`;
 	const editing =
 		typeof panel === "object" ? entry(panel.entity ?? "") : undefined;
 	const ready = shots.filter((x) => x.ready);
 	const ids = ready.flatMap((x) => (x.context ? [x.context] : []));
-	const scope = (
-		selected ??
-		w?.approval?.contexts ??
-		w?.steps.map((x) => x.context) ??
-		ids
-	).filter((id) => ids.includes(id));
+	const scope =
+		w?.grant?.contexts ??
+		(
+			selected ??
+			w?.approval?.contexts ??
+			w?.steps.map((x) => x.context) ??
+			ids
+		).filter((id) => ids.includes(id));
 	const replacement = (context: string) => {
 		const prior = w?.steps.find((y) => y.context === context);
 		return shots.find((y) => y.id === prior?.shot)?.context ?? context;
@@ -264,10 +269,17 @@ export function Studio({
 			},
 		];
 	});
+	const replacements =
+		w?.steps.flatMap((step) => {
+			const next = replacement(step.context);
+			return step.status === "blocked" && !step.attempts && ids.includes(next)
+				? [{ context: step.context, next }]
+				: [];
+		}) ?? [];
+	const chosenSteps = steps.filter((x) => scope.includes(x.context));
 	const match =
 		w &&
-		steps.length === w.steps.length &&
-		steps.every((x) =>
+		chosenSteps.every((x) =>
 			w.steps.some(
 				(y) =>
 					x.context === y.context &&
@@ -277,6 +289,7 @@ export function Studio({
 		);
 	const complete =
 		scope.length > 0 &&
+		scope.length <= 32 &&
 		scope.every((id) =>
 			steps
 				.find((x) => x.context === id)
@@ -289,7 +302,18 @@ export function Studio({
 	const change = !!w?.grant;
 	const common = { key: uid(), run: w?.id ?? "", version: w?.version ?? 0 };
 	const approved = { ...common, plan: w?.plan ?? "", contexts: scope };
-	const omitted = shots.filter((x) => !x.context || !scope.includes(x.context));
+	const omitted = shots.filter(
+		(x) =>
+			!scope.some(
+				(id) =>
+					id === x.context ||
+					w?.steps.some((step) => step.context === id && step.shot === x.id),
+			),
+	);
+	const unresolved = scope.some((id) => !ids.includes(id));
+	const approvedScopeChanged = w?.approval?.contexts.some(
+		(id) => !ids.includes(id),
+	);
 	const types = ["style", "output", "reference"] as const;
 	return (
 		<section className="studio">
@@ -672,7 +696,7 @@ export function Studio({
 											</div>
 										);
 									})}
-									{x.expected && !x.ready && (
+									{x.expected && !x.ready && (!w?.grant || !step?.attempts) && (
 										<button
 											type="button"
 											className="primary"
@@ -782,8 +806,8 @@ export function Studio({
 									Omitted · {omitted.map((x) => x.intent).join(", ") || "none"}
 								</p>
 								<p>
-									Maximum {scope.length * 10} SIM · one attempt each · 10
-									minutes · no real charges
+									Maximum {w?.grant?.cap ?? scope.length * 10} SIM · one attempt
+									each · 10 minutes · no real charges
 								</p>
 								{w && (
 									<details>
@@ -799,12 +823,44 @@ export function Studio({
 										))}
 									</details>
 								)}
+								{approvedScopeChanged && (
+									<p className="reason">
+										Evidence has changed since approval. Review the affected
+										shots. Past decisions stay attached to their original
+										revisions.
+									</p>
+								)}
+								{scope.length > 32 && (
+									<p>Choose up to 32 shots for one proposal.</p>
+								)}
 								{polling && <p role="status">Checking workflow progress…</p>}
 								{w?.grant ? (
 									<>
 										<strong>
 											{w.budget.spent} SIM spent · {w.budget.held} held
 										</strong>
+										{!!replacements.length && (
+											<p>
+												<button
+													type="button"
+													onClick={() =>
+														save(
+															{ kind: "replan", ...common, replacements },
+															"Blocked shots updated. Review and approve the revised plan before another grant.",
+														)
+													}
+												>
+													Replan {replacements.length} unsent shots and clear
+													grant
+												</button>
+											</p>
+										)}
+										{unresolved && (
+											<p>
+												Only blocked, unsent work can be replanned here.
+												Verified images and charges are retained.
+											</p>
+										)}
 										<p>
 											Review is a stopping point. No final selection or creative
 											correction is automatic.
@@ -822,12 +878,16 @@ export function Studio({
 											<button
 												type="button"
 												className="primary"
-												disabled={!steps.length || steps.length > 32}
+												disabled={!complete}
 												onClick={() =>
 													save(
 														w
-															? { kind: "scope", ...common, steps }
-															: { kind: "start", key: uid(), steps },
+															? { kind: "scope", ...common, steps: chosenSteps }
+															: {
+																	kind: "start",
+																	key: uid(),
+																	steps: chosenSteps,
+																},
 														"Preparing current shots. Review the proposal before approving.",
 													)
 												}

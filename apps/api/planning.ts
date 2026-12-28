@@ -106,6 +106,22 @@ export function planning(g: Grant, project: string) {
 				if (a.kind === "start")
 					return await service.startStudio(a.key, q.revision, q.event, a.steps);
 				if (a.run !== data.run) throw new PlannerConflict();
+				if (a.kind === "replan") {
+					// The Studio may refresh blocked, unsubmitted work only. Paid outcomes
+					// and uncertain receipts remain with the existing recovery workflow.
+					const current = await service.inspect(a.run);
+					for (const { context, next } of a.replacements) {
+						const x = current.state.steps.find(
+							(step) => step.context === context,
+						);
+						if (
+							x?.status !== "blocked" ||
+							x.attempts.length ||
+							!data.shots.some((y) => y.ready && y.context === next)
+						)
+							throw new PlannerConflict();
+					}
+				}
 				const { key, run: target, version, ...command } = a;
 				if (a.kind === "simulate" && a.expires > Date.now() + 610000)
 					throw new PlannerConflict();
@@ -293,6 +309,7 @@ async function summary(service: NonNullable<Grant["service"]>, id: string) {
 		steps: state.steps.map((x) => ({
 			context: x.context,
 			shot: x.shot,
+			attempts: x.attempts.length,
 			requires: x.requires,
 			status: x.status,
 			reason: x.reason,

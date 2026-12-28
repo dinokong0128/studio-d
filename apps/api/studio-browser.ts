@@ -47,9 +47,10 @@ test("Review a blocked artwork plan and recover the synthetic result", async (t)
 		await delay(500);
 	}
 
-	const page = await browser.newPage({
+	const context = await browser.newContext({
 		viewport: { width: 1280, height: 900 },
 	});
+	const page = await context.newPage();
 	page.setDefaultTimeout(20000);
 	page.on("dialog", (d) => d.accept());
 	page.on("pageerror", (e) => console.error(e.message));
@@ -120,16 +121,33 @@ test("Review a blocked artwork plan and recover the synthetic result", async (t)
 		await click("Pin reviewed evidence");
 		const img = page.getByAltText("Keeper", { exact: true });
 		await img.waitFor();
+		await img.evaluate((e) => (e as HTMLImageElement).decode());
 		assert.equal(
 			await img.evaluate((e) => (e as HTMLImageElement).naturalWidth),
 			128,
 		);
+		const other = await page.context().newPage();
+		other.setDefaultTimeout(20000);
+		await other.goto(origin);
+		await other.getByRole("button", { name: "Edit chapter" }).click();
+		await other.getByRole("button", { name: "Artwork Studio" }).click();
+		await other.getByRole("button", { name: "Inspect Harbor ink" }).click();
+		await other.getByLabel("Art direction").fill("Unsaved charcoal");
 		await click("Inspect Harbor ink");
 		await page
 			.getByLabel("Art direction")
 			.fill("Deep blue ink, warm amber light");
 		await click("Approve new revision");
 		await page.getByText("style version changed").waitFor();
+		await other.getByRole("button", { name: "Approve new revision" }).click();
+		await other
+			.getByText(/evidence changed, or this request conflicts/)
+			.waitFor();
+		assert.equal(
+			await other.getByLabel("Art direction").inputValue(),
+			"Unsaved charcoal",
+		);
+		await other.close();
 		await click("Pin reviewed evidence");
 		await click("Prepare proposal");
 		await button("Approve 1 of 1 shots").waitFor();

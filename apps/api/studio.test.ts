@@ -44,6 +44,7 @@ test("private evidence, distinct decisions and dependency-complete approval", as
 	);
 	const token = uuid(),
 		project = s.project;
+	const reads = t.mock.method(service, "referenceBytes");
 	const { app } = artworkGateway(service, {
 		project,
 		token,
@@ -69,6 +70,7 @@ test("private evidence, distinct decisions and dependency-complete approval", as
 			(await fetch({ ...payload, project: uuid() })).statusCode,
 			403,
 		);
+		assert.equal(reads.mock.callCount(), 0);
 		assert.equal((await fetch({ ...payload, context: b })).statusCode, 409);
 		const res = await fetch();
 		assert.equal(res.headers["content-type"], "image/png");

@@ -154,7 +154,7 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 		const changed = await current();
 		assert.ok(changed.changes.includes("style version changed"));
 		assert.equal(changed.inputs[0].revision, pins[0]);
-		const updated = await pin();
+		let updated = await pin();
 		await send({
 			kind: "scope",
 			key: uuid(),
@@ -175,6 +175,46 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 			kind: "simulate",
 			version: result.version,
 			key: uuid(),
+			expires: Date.now() + 60000,
+		});
+		// A correction after the grant must stop the old delivery. Even the
+		// same bytes with a new claim revision require another human decision.
+		const earlier = updated.context;
+		const identityPin = updated.inputs.find(
+			(x: { entity: string }) => x.entity === identity,
+		).revision;
+		await send(
+			profile(
+				identity,
+				"Keeper",
+				{ type: "reference", png: image.toString("base64") },
+				identityPin,
+			),
+		);
+		await service.next();
+		const blocked = (await read()).workflow;
+		assert.equal(blocked.steps[0].status, "blocked");
+		assert.deepEqual(calls, []);
+		assert.equal(blocked.budget.spent + blocked.budget.held, 0);
+		updated = await pin();
+		await send({
+			kind: "replan",
+			key: uuid(),
+			run: start.run,
+			version: blocked.version,
+			replacements: [{ context: earlier, next: updated.context }],
+		});
+		const fresh = (await read()).workflow;
+		assert.equal(fresh.approval, undefined);
+		assert.equal(fresh.grant, undefined);
+		await send({ ...approval, key: uuid(), version: fresh.version }, 409);
+		const replacement = approve(fresh);
+		const next = await send(replacement);
+		await send({
+			...replacement,
+			kind: "simulate",
+			key: uuid(),
+			version: next.version,
 			expires: Date.now() + 60000,
 		});
 		for (let i = 0; i < 6 && (await service.next()); i++) {}

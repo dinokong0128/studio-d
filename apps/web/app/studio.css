@@ -161,7 +161,7 @@
 	align-items: center;
 	gap: 6px;
 }
-.planner .studio .pin button {
+.planner .studio div.pin button {
 	padding: 6px 9px;
 }
 .planner .studio .pin small {

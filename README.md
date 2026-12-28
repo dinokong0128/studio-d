@@ -156,6 +156,21 @@ Local backups are unencrypted and use the existing 32 MiB encoded project limit.
 
 Opening or backing up a project with a later build upgrades it in one transaction. A failed upgrade changes nothing. It first saves the previous version as `before-upgrade-<digest>.backup` in the project directory, with its digest in the name. A project above the backup limit is upgraded without that copy, with a printed warning. Older builds then refuse the project. Stop every launcher using a project before upgrading it.
 
+### Artwork Studio preview
+
+For the local synthetic project above, stop the launcher first. Opt in when opening the project. This starts the existing synthetic queue consumer and may resume previously granted work. Keep the web port private.
+
+```sh
+STUDIO_ARTWORK=synthetic node apps/api/author-workspace.ts open "$project"
+```
+
+1. Open **Edit chapter** on an approved manuscript and choose **Artwork Studio**. Save a style, a square PNG output (512 or 1024), and a named synthetic reference. An empty identity blocks only shots that require it.
+2. Add a shot, choose its paragraph and all participants, and review the requirements. Use **Repair** to supply a missing PNG (up to 90,000 bytes and 2048 pixels per side). Verify the image before pinning. A correction revises the profile for all linked shots in this continuity. For a later appearance, create a separate reference and assign it only where applicable.
+3. Choose the shots and dependencies. Prepare a proposal, check the included and omitted work, then approve the exact scope. A proposal supports up to 32 shots. Compact accepts four references and wide accepts seven, leaving one review slot.
+4. A separate ten-minute SIM grant permits one attempt per included shot. Reload to recover progress. If an input changes, inspect and pin the replacement. A blocked unsent shot can be replanned with fresh approval. A dependency requiring final selection waits for a later workflow.
+
+The sample images are synthetic colors. This preview stops at review. No live model, visual fidelity, paid operation, creative correction or final acceptance is implied. The backup limits above apply to image evidence too. The ordinary launcher leaves this worker off.
+
 ## Rights and security
 
 Source is made available for portfolio inspection when the repository is public. No open-source license has been granted. Copyright © Dino Kong 2026; all rights reserved in the original project code and material. Third-party dependencies remain subject to their own licenses. See [SECURITY.md](SECURITY.md) for safe local use and responsible reporting.
