@@ -45,8 +45,8 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 		]),
 	);
 	try {
-		async function send(action: object, status = 200) {
-			const r = await app.inject({
+		function submit(action: object) {
+			return app.inject({
 				method: "POST",
 				url: "/planner/studio",
 				headers: { authorization: `Bearer ${token}` },
@@ -58,6 +58,9 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 					event: row.event_id,
 				},
 			});
+		}
+		async function send(action: object, status = 200) {
+			const r = await submit(action);
 			assert.equal(r.statusCode, status, JSON.stringify([action, r.body]));
 			return r.json();
 		}
@@ -102,8 +105,14 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 			references: [identity, pilot],
 			pins,
 		};
-		await send(spec);
-		await send(spec, 409);
+		const creates = await Promise.all([submit(spec), submit(spec)]);
+		assert.deepEqual(creates.map((r) => r.statusCode).sort(), [200, 409]);
+		await send({ ...spec, intent: "Changed retry" }, 409);
+		const recorded = (await read()).shots.filter(
+			(x: { id: string }) => x.id === key,
+		);
+		assert.equal(recorded.length, 1);
+		assert.equal(recorded[0].intent, spec.intent);
 		const current = async () =>
 			(await read()).shots.find((x: { id: string }) => x.id === key);
 		assert.equal((await current()).ready, false);
@@ -169,6 +178,22 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 		const approval = approve(second);
 		const result = await send(approval);
 		await send({ ...approval, key: uuid() }, 409);
+		for (const expires of [Date.now() - 1000, Date.now() + 720000]) {
+			await send(
+				{
+					...approval,
+					kind: "simulate",
+					version: result.version,
+					key: uuid(),
+					expires,
+				},
+				409,
+			);
+		}
+		const rejected = (await read()).workflow;
+		assert.equal(rejected.version, result.version);
+		assert.equal(rejected.grant, undefined);
+		assert.equal(rejected.budget.spent + rejected.budget.held, 0);
 		assert.deepEqual(calls, []);
 		await send({
 			...approval,
@@ -197,14 +222,20 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 		assert.deepEqual(calls, []);
 		assert.equal(blocked.budget.spent + blocked.budget.held, 0);
 		updated = await pin();
-		await send({
-			kind: "replan",
-			key: uuid(),
-			run: start.run,
-			version: blocked.version,
-			replacements: [{ context: earlier, next: updated.context }],
-		});
+		const replan = () =>
+			submit({
+				kind: "replan",
+				key: uuid(),
+				run: start.run,
+				version: blocked.version,
+				replacements: [{ context: earlier, next: updated.context }],
+			});
+		const contenders = await Promise.all([replan(), replan()]);
+		assert.deepEqual(contenders.map((r) => r.statusCode).sort(), [200, 409]);
 		const fresh = (await read()).workflow;
+		assert.equal(fresh.version, blocked.version + 1);
+		assert.equal(fresh.steps[0].context, updated.context);
+		assert.deepEqual(calls, []);
 		assert.equal(fresh.approval, undefined);
 		assert.equal(fresh.grant, undefined);
 		await send({ ...approval, key: uuid(), version: fresh.version }, 409);

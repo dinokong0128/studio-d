@@ -78,6 +78,8 @@ export function planning(g: Grant, project: string) {
 			const a = q.action;
 			try {
 				if (a.kind === "profile" || a.kind === "shot" || a.kind === "pin") {
+					// studio() locks the project through contexts(..., true) before
+					// checking shot identity and the parent revision of a profile.
 					await run(true, (tx) => studio(tx, scope, c, root, q));
 					return { saved: true };
 				}
@@ -90,6 +92,9 @@ export function planning(g: Grant, project: string) {
 						...data,
 						workflow: data.run ? await summary(service, data.run) : null,
 					};
+				// This snapshot filters proposal inputs only. It cannot authorize
+				// dispatch. Approval and grant each check fresh previews, and
+				// replan checks both workflow version and project epoch on write.
 				if (a.kind === "scope" || a.kind === "start") {
 					const seen = new Set<string>();
 					for (const x of a.steps) {

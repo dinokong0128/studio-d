@@ -5,6 +5,8 @@ import type { Query, studio } from "../../api/studio.ts";
 import type { Workflow } from "../../api/planning.ts";
 import "./studio.css";
 
+class AccessEnded extends Error {}
+
 type Snapshot = NonNullable<Awaited<ReturnType<typeof studio>>> & {
 	workflow: Workflow | null;
 };
@@ -109,11 +111,14 @@ export function Studio({
 	const [error, fail] = useState(""),
 		[busy, wait] = useState(false);
 	const [panel, focus] = useState<
-		{ type: Profile["type"]; entity?: string } | "shot"
+		{ type: Profile["type"]; entity?: string } | ReturnType<typeof uid>
 	>();
 	const [selected, pick] = useState<string[]>();
 	const [deps, link] = useState<Record<string, string[]>>({});
 	const [notice, tell] = useState("");
+	// Keep one identity for the life of the shot form. A lost response
+	// must never turn a second submit into another creative decision.
+	const pendingShot = useRef<string | undefined>(undefined);
 	const current = useRef(0);
 	const heading = useRef<HTMLHeadingElement>(null);
 	const trigger = useRef<HTMLElement | null>(null);
@@ -138,7 +143,9 @@ export function Studio({
 				if (r.status === 403) {
 					set(undefined);
 					focus(undefined);
-					throw Error("Access ended. Reopen your authorized workspace.");
+					throw new AccessEnded(
+						"Access ended. Reopen your authorized workspace.",
+					);
 				}
 				throw Error(
 					r.status === 409
@@ -184,6 +191,7 @@ export function Studio({
 	}, [load, polling, busy, panel, error, data]);
 	function open(p: typeof panel) {
 		if (p) trigger.current = document.activeElement as HTMLElement;
+		pendingShot.current = undefined;
 		focus(p);
 		fail("");
 		tell("");
@@ -210,8 +218,39 @@ export function Studio({
 			refresh();
 			await load();
 		} catch (e) {
-			fail((e as Error).message);
 			refresh(command);
+			if (action.kind !== "shot" || e instanceof AccessEnded) {
+				fail((e as Error).message);
+				return;
+			}
+			pendingShot.current ??= JSON.stringify(action);
+			try {
+				const latest: Snapshot = await request({ kind: "read" });
+				if (latest.shots.some((shot) => shot.id === action.shot)) {
+					set(latest);
+					if (
+						pendingShot.current &&
+						pendingShot.current !== JSON.stringify(action)
+					) {
+						fail(
+							"The earlier shot was saved. Your later changes were not applied. Copy any edits before returning to the plan.",
+						);
+						return;
+					}
+					open(undefined);
+					tell("Shot already saved. Review its requirements in the plan.");
+					return;
+				}
+				fail((e as Error).message);
+			} catch (readError) {
+				if (readError instanceof AccessEnded) {
+					fail(readError.message);
+					return;
+				}
+				fail(
+					"Could not verify this save. Retry this form when connected or refresh the plan before adding another shot.",
+				);
+			}
 		} finally {
 			wait(false);
 		}
@@ -484,7 +523,7 @@ export function Studio({
 							{editing ? "Approve new revision" : "Save profile"}
 						</button>
 					</form>
-				) : panel === "shot" ? (
+				) : panel ? (
 					<form
 						onSubmit={(e) => {
 							e.preventDefault();
@@ -495,7 +534,7 @@ export function Studio({
 							void save(
 								{
 									kind: "shot",
-									shot: uid(),
+									shot: panel,
 									paragraph: Number(f.get("paragraph")),
 									moment: data.moment,
 									intent: String(f.get("intent")),
@@ -605,7 +644,7 @@ export function Studio({
 									!profiles.some((x) => x.type === "style") ||
 									!profiles.some((x) => x.type === "output")
 								}
-								onClick={() => open("shot")}
+								onClick={() => open(uid())}
 							>
 								Add shot
 							</button>

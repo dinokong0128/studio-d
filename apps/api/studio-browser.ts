@@ -92,8 +92,48 @@ test("Review a blocked artwork plan and recover the synthetic result", async (t)
 		await click("Add shot");
 		await page.getByLabel("Shot intent").fill("Keeper raises the lantern");
 		await page.getByLabel(/Keeper · missing/).check();
+		// Lose the committed response and the first reconciliation read.
+		// A manual retry must address the same shot, even after a conflict.
+		const submitted: string[] = [];
+		let offline = false;
+		await page.route("**/planner", async (route) => {
+			const body = route.request().postDataJSON();
+			if (body.action === "studio") {
+				if (body.payload.action.kind === "shot") {
+					submitted.push(body.payload.action.shot);
+					if (submitted.length === 1) {
+						const response = await route.fetch();
+						assert.equal(response.status(), 200);
+						offline = true;
+						return route.abort();
+					}
+				}
+				if (offline && body.payload.action.kind === "read")
+					return route.abort();
+			}
+			return route.continue();
+		});
 		await click("Approve shot requirements");
-		await button("Repair Keeper").waitFor();
+		await page.locator(".studio [role=alert]").waitFor();
+		assert.equal(
+			await page.getByLabel("Shot intent").inputValue(),
+			"Keeper raises the lantern",
+		);
+		offline = false;
+		await page.getByLabel("Shot intent").fill("Changed while offline");
+		await click("Approve shot requirements");
+		await page.getByText(/Your later changes were not applied/).waitFor();
+		assert.equal(
+			await page.getByLabel("Shot intent").inputValue(),
+			"Changed while offline",
+		);
+		await page.getByLabel("Shot intent").fill("Keeper raises the lantern");
+		await click("Approve shot requirements");
+		await button("Repair Keeper").first().waitFor();
+		assert.equal(submitted.length, 3);
+		assert.equal(new Set(submitted).size, 1);
+		await page.getByText("Shot plan · 0 of 1 current").waitFor();
+		await page.unroute("**/planner");
 		await capture("blocked");
 		await click("Repair Keeper");
 		const png = await page.evaluate(() => {
