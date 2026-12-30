@@ -334,6 +334,7 @@ export async function studio(
 			old && stale ? (await ctx.recheck(last.id)).reasons : reasons;
 		shots.push({
 			id: String(shot.id),
+			moment: shot.moment,
 			intent: shot.intent,
 			quote: String(span?.quote ?? ""),
 			paragraph: Number(span?.paragraph),

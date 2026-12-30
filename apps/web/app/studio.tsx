@@ -17,6 +17,31 @@ const paragraphKey = (manuscript: string, paragraph: number) =>
 	[manuscript, paragraph].join("/");
 const uid = () => crypto.randomUUID();
 const short = (id?: string | null) => id?.slice(0, 8) ?? "missing";
+function matchesShot(
+	action: Extract<Action, { kind: "shot" }>,
+	saved: Snapshot["shots"][number],
+	profiles: Snapshot["profiles"],
+) {
+	const entities = [action.style, action.output, ...action.references];
+	return (
+		saved.intent === action.intent.trim() &&
+		saved.paragraph === action.paragraph &&
+		saved.moment === action.moment &&
+		saved.needs.length === entities.length &&
+		saved.needs.every((need, index) => {
+			const kind = index === 0 ? "style" : index === 1 ? "output" : "reference";
+			if (need.entity !== entities[index] || need.kind !== kind) return false;
+			// Blocked shots have requirements but no pinned manifest. Check
+			// that the selected profiles still match before returning to review.
+			const revision = saved.context
+				? saved.inputs.find((i) => i.entity === need.entity && i.kind === kind)
+						?.revision
+				: profiles.find((p) => p.entity === need.entity && p.type === kind)
+						?.revision;
+			return revision !== undefined && revision === action.pins[index];
+		})
+	);
+}
 function describe(value: unknown) {
 	const v = value as Profile["value"];
 	if (!v) return "Waiting for image";
@@ -116,9 +141,6 @@ export function Studio({
 	const [selected, pick] = useState<string[]>();
 	const [deps, link] = useState<Record<string, string[]>>({});
 	const [notice, tell] = useState("");
-	// Keep one identity for the life of the shot form. A lost response
-	// must never turn a second submit into another creative decision.
-	const pendingShot = useRef<string | undefined>(undefined);
 	const current = useRef(0);
 	const heading = useRef<HTMLHeadingElement>(null);
 	const trigger = useRef<HTMLElement | null>(null);
@@ -191,7 +213,6 @@ export function Studio({
 	}, [load, polling, busy, panel, error, data]);
 	function open(p: typeof panel) {
 		if (p) trigger.current = document.activeElement as HTMLElement;
-		pendingShot.current = undefined;
 		focus(p);
 		fail("");
 		tell("");
@@ -223,20 +244,18 @@ export function Studio({
 				fail((e as Error).message);
 				return;
 			}
-			pendingShot.current ??= JSON.stringify(action);
 			try {
 				const latest: Snapshot = await request({ kind: "read" });
-				if (latest.shots.some((shot) => shot.id === action.shot)) {
-					set(latest);
-					if (
-						pendingShot.current &&
-						pendingShot.current !== JSON.stringify(action)
-					) {
+				const saved = latest.shots.find((shot) => shot.id === action.shot);
+				if (saved) {
+					// Keep the form and its original profile revisions together on conflict.
+					if (!matchesShot(action, saved, latest.profiles)) {
 						fail(
 							"The earlier shot was saved. Your later changes were not applied. Copy any edits before returning to the plan.",
 						);
 						return;
 					}
+					set(latest);
 					open(undefined);
 					tell("Shot already saved. Review its requirements in the plan.");
 					return;
@@ -386,7 +405,13 @@ export function Studio({
 			)}
 			<fieldset disabled={busy}>
 				{panel && (
-					<button type="button" onClick={() => open(undefined)}>
+					<button
+						type="button"
+						onClick={() => {
+							open(undefined);
+							if (typeof panel === "string") void load();
+						}}
+					>
 						← Return to plan
 					</button>
 				)}

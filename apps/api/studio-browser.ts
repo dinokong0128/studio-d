@@ -90,10 +90,11 @@ test("Review a blocked artwork plan and recover the synthetic result", async (t)
 			await click("Save profile");
 		}
 		await click("Add shot");
-		await page.getByLabel("Shot intent").fill("Keeper raises the lantern");
+		const intent = page.getByLabel("Shot intent");
+		await intent.fill("Changed while offline");
 		await page.getByLabel(/Keeper · missing/).check();
-		// Lose the committed response and the first reconciliation read.
-		// A manual retry must address the same shot, even after a conflict.
+		// A never arrives. B commits but loses its response. Lose both
+		// readbacks, then retry A. Only stored B should dismiss the form.
 		const submitted: string[] = [];
 		let offline = false;
 		await page.route("**/planner", async (route) => {
@@ -102,6 +103,10 @@ test("Review a blocked artwork plan and recover the synthetic result", async (t)
 				if (body.payload.action.kind === "shot") {
 					submitted.push(body.payload.action.shot);
 					if (submitted.length === 1) {
+						offline = true;
+						return route.abort();
+					}
+					if (submitted.length === 2) {
 						const response = await route.fetch();
 						assert.equal(response.status(), 200);
 						offline = true;
@@ -114,23 +119,34 @@ test("Review a blocked artwork plan and recover the synthetic result", async (t)
 			return route.continue();
 		});
 		await click("Approve shot requirements");
-		await page.locator(".studio [role=alert]").waitFor();
-		assert.equal(
-			await page.getByLabel("Shot intent").inputValue(),
-			"Keeper raises the lantern",
-		);
-		offline = false;
-		await page.getByLabel("Shot intent").fill("Changed while offline");
+		const unconfirmed = page.getByText(/Could not verify this save/);
+		await unconfirmed.waitFor();
+		await intent.fill("Keeper raises the lantern");
 		await click("Approve shot requirements");
-		await page.getByText(/Your later changes were not applied/).waitFor();
-		assert.equal(
-			await page.getByLabel("Shot intent").inputValue(),
-			"Changed while offline",
-		);
-		await page.getByLabel("Shot intent").fill("Keeper raises the lantern");
+		await unconfirmed.waitFor();
+		assert.equal(await intent.inputValue(), "Keeper raises the lantern");
+		offline = false;
+		await intent.fill("Changed while offline");
+		await click("Approve shot requirements");
+		const mismatch = page.getByText(/Your later changes were not applied/);
+		await mismatch.waitFor();
+		assert.equal(await intent.inputValue(), "Changed while offline");
+		await intent.fill("Keeper raises the lantern");
+		const paragraph = page.getByLabel("Source paragraph");
+		await paragraph.selectOption("1");
+		await click("Approve shot requirements");
+		await mismatch.waitFor();
+		assert.equal(await paragraph.inputValue(), "1");
+		await paragraph.selectOption("0");
+		const keeper = page.getByLabel(/Keeper · missing/);
+		await keeper.uncheck();
+		await click("Approve shot requirements");
+		await mismatch.waitFor();
+		assert.equal(await keeper.isChecked(), false);
+		await keeper.check();
 		await click("Approve shot requirements");
 		await button("Repair Keeper").first().waitFor();
-		assert.equal(submitted.length, 3);
+		assert.equal(submitted.length, 6);
 		assert.equal(new Set(submitted).size, 1);
 		await page.getByText("Shot plan · 0 of 1 current").waitFor();
 		await page.unroute("**/planner");
@@ -212,6 +228,44 @@ test("Review a blocked artwork plan and recover the synthetic result", async (t)
 			.waitFor({ timeout: 40000 });
 		await page.locator(".review").evaluate((el) => el.scrollIntoView());
 		await capture("result");
+
+		// A ready shot has immutable pins. Simulate a readback with a different
+		// reference revision, then let the real stored evidence confirm the save.
+		await click("Add shot");
+		await intent.fill("  Keeper at dusk  ");
+		await page.getByLabel(/Keeper · v1/).check();
+		let pinned = "";
+		let altered = false;
+		await page.route("**/planner", async (route) => {
+			const body = route.request().postDataJSON();
+			if (body.action !== "studio") return route.continue();
+			const action = body.payload.action;
+			if (action.kind === "shot" && !pinned) {
+				pinned = action.shot;
+				assert.notEqual(pinned, submitted[0]);
+				const response = await route.fetch();
+				assert.equal(response.status(), 200);
+				return route.abort();
+			}
+			if (action.kind === "read" && pinned && !altered) {
+				const response = await route.fetch();
+				const json = await response.json();
+				const shot = json.shots.find((x: { id: string }) => x.id === pinned);
+				const ref = shot.inputs.find(
+					(x: { kind: string }) => x.kind === "reference",
+				);
+				ref.revision = crypto.randomUUID();
+				altered = true;
+				return route.fulfill({ response, json });
+			}
+			return route.continue();
+		});
+		await click("Approve shot requirements");
+		await mismatch.waitFor();
+		assert.equal(await intent.inputValue(), "  Keeper at dusk  ");
+		await click("Approve shot requirements");
+		await page.getByText(/Shot already saved/).waitFor();
+		await page.getByText("Shot plan · 2 of 2 current").waitFor();
 	} catch (e) {
 		await capture("failure");
 		console.error((await page.locator("body").innerText()).slice(-1100));
