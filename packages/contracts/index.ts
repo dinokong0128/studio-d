@@ -192,6 +192,7 @@ export const backupUse = z.object({ used: z.number().nonnegative() });
 export const settleQuery = z.strictObject({ project: id, command: id });
 export const settled = z.object({ settled: z.literal(true) });
 export const authorSheet = z.object({
+	studio: z.boolean().optional(),
 	units: z.array(z.object({ id, title, required: z.boolean() })),
 	lines: z.array(z.object({ id, name: title, member: z.boolean() })),
 	draft: z
@@ -200,6 +201,7 @@ export const authorSheet = z.object({
 			base,
 			plan: id,
 			manuscript: id,
+			text_event: id.nullable().optional(),
 			title,
 			synopsis: z.string(),
 			text: z.string(),

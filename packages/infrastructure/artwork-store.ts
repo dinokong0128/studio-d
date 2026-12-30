@@ -10,6 +10,7 @@ export type Session = {
 	scope: Scope;
 	setup: (tx: TransactionSql) => Promise<void>;
 	root: string;
+	active?: () => boolean;
 };
 export type Ticket = {
 	project: string;
@@ -57,7 +58,9 @@ export async function artworkStore<T>(session: Session) {
 						throw Error("Inactive workspace");
 					await authorize(tx, s);
 				}
-				return fn(tx);
+				const result = await fn(tx);
+				if (session.active && !session.active()) throw Error("Denied");
+				return result;
 			},
 		);
 	}
@@ -152,44 +155,64 @@ export async function artworkStore<T>(session: Session) {
 			return { run: r.id, version: r.version };
 		});
 	}
-	async function start(key: string, revision: string, initial: T) {
-		return command(key, { revision, initial }, async (tx) => {
-			const [existing] =
-				await tx`select id from artwork_run where revision_id=${revision}`;
-			if (existing) return load(tx, existing.id);
-			const [source] =
-				await tx`select artifact_id from source_snapshot where revision_id=${revision}`;
-			if (!source) throw Error("Missing manuscript");
-			const repo = await manuscripts(tx, s);
-			let active = await repo.effective(source.artifact_id, "manuscript");
-			if (active?.revision_id !== revision) {
-				await repo.recordDecision(
-					revision,
-					"approve",
-					null,
-					"Start synthetic artwork",
-				);
-				active = await repo.effective(source.artifact_id, "manuscript");
-			}
-			if (active?.revision_id !== revision) throw Error("Stale manuscript");
-			const r = {
-				id: uuid(),
-				version: 0,
-				revision_id: revision,
-				event_id: String(active.event_id),
-				state: initial,
-			};
-			await save(tx, r, key, "approved", { revision, event: r.event_id });
-			await send(tx, {
-				project,
-				run: r.id,
-				step: r.id,
-				generation: 1,
-				version: 1,
-				correlation: key,
-			});
-			return r;
-		});
+	async function start(
+		key: string,
+		revision: string,
+		initial: T,
+		event?: string,
+	) {
+		return command(
+			key,
+			event ? { revision, initial, event } : { revision, initial },
+			async (tx) => {
+				const [existing] =
+					await tx`select id from artwork_run where revision_id=${revision}`;
+				if (
+					event &&
+					!(
+						await tx`select from effective_revision where revision_id=${revision} and event_id=${event} and decision='approve' and kind='manuscript'`
+					).length
+				)
+					throw Error("Conflict");
+				if (existing) {
+					if (event) throw Error("Conflict");
+					return load(tx, existing.id);
+				}
+				const [source] =
+					await tx`select artifact_id from source_snapshot where revision_id=${revision}`;
+				if (!source) throw Error("Missing manuscript");
+				const repo = await manuscripts(tx, s);
+				let active = await repo.effective(source.artifact_id, "manuscript");
+				if (event && active?.event_id !== event) throw Error("Conflict");
+				if (active?.revision_id !== revision) {
+					await repo.recordDecision(
+						revision,
+						"approve",
+						null,
+						"Start synthetic artwork",
+					);
+					active = await repo.effective(source.artifact_id, "manuscript");
+				}
+				if (active?.revision_id !== revision) throw Error("Stale manuscript");
+				const r = {
+					id: uuid(),
+					version: 0,
+					revision_id: revision,
+					event_id: String(active.event_id),
+					state: initial,
+				};
+				await save(tx, r, key, "approved", { revision, event: r.event_id });
+				await send(tx, {
+					project,
+					run: r.id,
+					step: r.id,
+					generation: 1,
+					version: 1,
+					correlation: key,
+				});
+				return r;
+			},
+		);
 	}
 	return { transaction, send, load, save, command, start, boss, queue };
 }

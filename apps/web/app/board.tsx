@@ -111,6 +111,10 @@ export default function Planner({
 		limit: 5,
 	});
 	const [editing, setEditing] = useState<{ unit?: string }>();
+	useEffect(() => {
+		const unit = sessionStorage.getItem(`studio/${q.project}`);
+		if (unit) setEditing({ unit });
+	}, [q.project]);
 	const canEdit = projects.find((x) => x.project === q.project)?.author;
 	const [data, setData] = useState<Board>();
 	const [detail, setDetail] = useState<Workspace>();

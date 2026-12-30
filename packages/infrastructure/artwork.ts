@@ -1,5 +1,7 @@
 import { randomUUID as uuid } from "node:crypto";
-import { supportsReview } from "./offline-provider.ts";
+import { contexts } from "./context.ts";
+import { blobs } from "./blobs.ts";
+import { image, supportsReview } from "./offline-provider.ts";
 import { z } from "zod";
 import { sha, seal } from "./blobs.ts";
 import {
@@ -57,7 +59,13 @@ const replacements = z
 	.array(z.strictObject({ context: id, next: id }))
 	.min(1)
 	.max(32);
+const approval = z.strictObject({
+	kind: z.literal("approvePlan"),
+	plan: z.string().length(64),
+	contexts: ids.min(1),
+});
 const command = z.discriminatedUnion("kind", [
+	approval,
 	z.strictObject({
 		kind: z.literal("correct"),
 		context: id,
@@ -152,6 +160,8 @@ type State = {
 	steps: Step[];
 	retired?: Attempt[];
 	plan?: string;
+	studio?: true;
+	approval?: z.infer<typeof approval>;
 	source?: { revision: string; event: string; hash: string; spans: string[] };
 	package?: unknown;
 	grant?: z.infer<typeof grant>;
@@ -303,6 +313,9 @@ function authorized(r: Art, x: Step, now: number) {
 		r.state.control === "active" &&
 		g &&
 		g.plan === r.state.plan &&
+		(!r.state.studio ||
+			(r.state.approval?.plan === g.plan &&
+				seal(g.contexts) === seal(r.state.approval.contexts))) &&
 		g.contexts.includes(x.context) &&
 		g.expires > now &&
 		x.requires.every((k) => find(r, k).status === "selected")
@@ -342,6 +355,19 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			steps: input === undefined ? [] : scopeSteps(input),
 		});
 	}
+	function startStudio(
+		key: string,
+		revision: string,
+		event: string,
+		steps: unknown,
+	) {
+		return store.start(
+			id.parse(key),
+			id.parse(revision),
+			{ control: "active", studio: true, steps: scopeSteps(steps) },
+			id.parse(event),
+		);
+	}
 	async function inspect(run: string) {
 		return transaction(false, async (tx) => {
 			const r = await load(tx, run);
@@ -354,6 +380,59 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
  from artwork_history where run=${run} order by version`,
 				),
 			};
+		});
+	}
+	async function profileBytes(
+		entity: string,
+		revision: string,
+		digest: string,
+	) {
+		return transaction(false, async (tx) => {
+			const [row] =
+				await tx`select from effective_revision r join knowledge_claim k on k.artifact_id=r.artifact_id join creative_entity e on e.id=k.subject_entity
+ where e.id=${entity} and e.kind='studio/reference' and k.predicate='reference' and r.revision_id=${revision} and r.decision='approve'
+ and r.body#>>'{value,type}'='reference' and r.body#>>'{value,mime}'='image/png' and r.body#>>'{value,digest}'=${digest}`;
+			requireThat(row);
+			const bytes = await (await blobs(tx, session.scope, session.root)).read(
+				digest,
+			);
+			requireThat(image(bytes, digest));
+			return bytes;
+		});
+	}
+	async function referenceBytes(
+		context: string,
+		revision: string,
+		digest: string,
+	) {
+		return transaction(false, async (tx) => {
+			const ctx = await contexts(tx, session.scope, session.root, false);
+			const saved = await ctx.history(context);
+			requireThat(
+				(
+					await tx`select from shot_attempt where id=${context} and actor_id=${session.scope.actor}`
+				).length,
+			);
+			const input = saved.inputs.find(
+				(i) =>
+					i.need.kind === "reference" &&
+					i.digest === digest &&
+					i.evidence.some(
+						(pin) =>
+							z.object({ revision: id }).parse(pin).revision === revision,
+					),
+			);
+			requireThat(input && !(await ctx.recheck(context)).interrupt);
+			const bytes = await (await blobs(tx, session.scope, session.root)).read(
+				digest,
+			);
+			requireThat(
+				image(bytes, digest) &&
+					(await ctx.resolve(saved.shot)).manifest?.inputs.some(
+						(i) => seal(i) === seal(input),
+					),
+			);
+			return bytes;
 		});
 	}
 	async function candidateBytes(
@@ -726,6 +805,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				s.control = "active";
 				delete s.grant;
 				delete s.grantKey;
+				delete s.approval;
 				s.plan = seal([r.id, key, source, s.steps]);
 				await save(tx, r, key, input.kind, {
 					input,
@@ -857,6 +937,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					delete s.grantKey;
 					s.steps = scopeSteps(input.steps);
 					delete s.plan;
+					delete s.approval;
 					await send(tx, {
 						project,
 						run,
@@ -865,8 +946,34 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						version: 1,
 						correlation: key,
 					});
+				} else if (input.kind === "approvePlan") {
+					requireThat(
+						s.studio &&
+							!s.grant &&
+							input.plan === s.plan &&
+							new Set(input.contexts).size === input.contexts.length,
+					);
+					for (const c of input.contexts) {
+						const x = find(r, c);
+						requireThat(
+							x.proposal &&
+								x.requires.every((k) => input.contexts.includes(k)) &&
+								exact(r, x, await preview(tx, session, x, c, key)),
+						);
+					}
+					s.approval = input;
 				} else if (input.kind === "grant") {
 					const g = input.grant;
+					if (s.studio) {
+						requireThat(
+							s.approval?.plan === g.plan &&
+								seal(g.contexts) === seal(s.approval.contexts),
+						);
+						for (const c of g.contexts) {
+							const x = find(r, c);
+							requireThat(exact(r, x, await preview(tx, session, x, c, key)));
+						}
+					}
 					// An owner-approved successor explicitly covers the cumulative scope.
 					// Never replenish spend, holds, attempt counts or correction allowances.
 					const budget = total(s);
@@ -1561,8 +1668,11 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 	}
 	return {
 		start,
+		startStudio,
 		inspect,
 		candidateBytes,
+		referenceBytes,
+		profileBytes,
 		control,
 		next,
 		recover,

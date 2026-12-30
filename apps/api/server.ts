@@ -1,3 +1,5 @@
+import { studioQuery } from "./studio.ts";
+import { imageRequest, imageHeaders } from "./artwork.ts";
 import Fastify from "fastify";
 import swagger from "@fastify/swagger";
 import {
@@ -49,6 +51,33 @@ export async function server(
 			return planning(g, project);
 		};
 		const tracked = writes();
+		app.post(
+			"/planner/studio",
+			{ schema: { body: studioQuery }, bodyLimit: 150000 },
+			async (req) => {
+				const { project, action } = req.body;
+				const plan = access(req.headers.authorization, project);
+				return tracked.run(
+					req.body.command
+						? key(project, req.body.command)
+						: "key" in action
+							? key(project, action.key)
+							: undefined,
+					() => plan.studio(req.body),
+				);
+			},
+		);
+		app.post(
+			"/planner/image",
+			{ schema: { body: imageRequest } },
+			async (req, reply) => {
+				const bytes = await access(
+					req.headers.authorization,
+					req.body.project,
+				).image(req.body);
+				return reply.headers(imageHeaders).send(bytes);
+			},
+		);
 		// PostgreSQL ignores the letter case of a UUID, so tracking must too.
 		const key = (project: string, command: string) =>
 			`${project}/${command}`.toLowerCase();

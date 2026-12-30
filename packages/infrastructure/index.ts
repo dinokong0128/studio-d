@@ -26,5 +26,7 @@ export { manuscripts } from "./manuscript.ts";
 export { knowledge } from "./knowledge.ts";
 export { contexts, shotRequirements, type Shot } from "./context.ts";
 export { importFile, locate, parseText } from "./imports.ts";
-export { seal, sha } from "./blobs.ts";
+export type { artwork } from "./artwork.ts";
+export { image, supportsReview } from "./offline-provider.ts";
+export { blobs, seal, sha } from "./blobs.ts";
 export { archiveLimit, archiveSize } from "./portable.ts";

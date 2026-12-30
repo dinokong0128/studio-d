@@ -1,0 +1,175 @@
+.planner dialog.artRoom {
+	max-width: min(95vw, 940px);
+	max-height: 94dvh;
+	padding: 0 clamp(12px, 3vw, 32px) 22px;
+	background: #f9faf6;
+}
+.planner .studio {
+	font: 15px / 1.5 system-ui;
+	color: #193e36;
+}
+.studioHead,
+.studio .pin {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin: 12px 0;
+}
+.studio h2 {
+	font:
+		500 clamp(25px, 4vw, 38px) / 1.2 Georgia,
+		serif;
+	margin: 5px 0;
+}
+.studio h3 {
+	margin: 5px 0 10px;
+	font-size: 19px;
+}
+.studio small {
+	letter-spacing: 0.04em;
+	color: #426259;
+}
+.studio .library,
+.studio .review,
+.studio .frame,
+.studio form {
+	padding: clamp(12px, 2vw, 22px);
+	border: 1px solid #cad9ce;
+	border-radius: 12px;
+	background: white;
+	margin: 14px 0;
+}
+.studio .shelves {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 16px;
+}
+.studio .shelves div {
+	display: grid;
+	align-content: start;
+	gap: 4px;
+}
+.planner .studio button {
+	max-width: 100%;
+	font-size: 14px;
+	overflow-wrap: anywhere;
+}
+.studio .pin {
+	padding-top: 8px;
+	border-top: 1px solid #e6eee8;
+}
+.studio .pin > div {
+	min-width: 0;
+	flex: 1 1 60%;
+}
+.studio blockquote {
+	margin: 12px 0 18px;
+	border-left: 3px solid #92ac9f;
+	padding-left: 14px;
+	font:
+		18px / 1.45 Georgia,
+		serif;
+}
+.studio .frame.needs {
+	border-left: 4px solid #ba6725;
+}
+.studio .reason,
+.studio [role="alert"] {
+	background: #fff0db;
+	color: #7a330e;
+	padding: 10px;
+}
+.studio .review {
+	background: #e6f1e9;
+}
+.planner .studio label.tick {
+	display: flex;
+	gap: 9px;
+	align-items: center;
+}
+.planner .studio label.tick input {
+	width: 18px;
+	height: 18px;
+	accent-color: #175448;
+}
+.studio summary {
+	cursor: pointer;
+	padding: 7px 0;
+}
+.studio .proof img {
+	display: block;
+	max-width: 100%;
+	max-height: 50vh;
+	object-fit: contain;
+	margin: 8px 0;
+	border-radius: 6px;
+}
+.studio .proof summary img {
+	display: inline-block;
+	vertical-align: middle;
+	width: 90px;
+	height: 90px;
+	margin-right: 12px;
+	background: #ecf1ef;
+}
+.studio :focus-visible {
+	outline: 3px solid #12746b;
+	outline-offset: 3px;
+}
+@media (max-width: 600px) {
+	.studio .shelves {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 10px;
+	}
+	.studio .shelves div {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+	}
+	.studio .shelves strong {
+		width: 100%;
+	}
+	.planner .studio fieldset {
+		padding: 0;
+	}
+	.planner .artRoom .bar {
+		flex-wrap: wrap;
+	}
+}
+.planner dialog.artRoom .bar {
+	z-index: 1;
+	gap: 4px;
+	flex-wrap: nowrap;
+}
+.planner dialog.artRoom .bar button {
+	margin: 0;
+	padding: 8px 10px;
+}
+.planner dialog.artRoom h2 {
+	font:
+		500 clamp(24px, 3vw, 34px) / 1.2 Georgia,
+		serif;
+	margin: 6px 0;
+}
+.planner .studio details {
+	padding: 0;
+}
+.planner .studio .proof summary {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.planner .studio div.pin button {
+	padding: 6px 9px;
+}
+.planner .studio .pin small {
+	display: inline-block;
+}
+.planner .studio .pin {
+	margin: 7px 0;
+}
+.planner .studio .proof img {
+	margin: 4px 0;
+}
