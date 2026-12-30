@@ -97,7 +97,15 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 			profile(style, "Ink", { type: "style", direction: "black ink" }),
 		);
 		await send(profile(output, "Tile", { type: "output", size: 512 }));
+		// Header-only uploads must not fill a placeholder or create a revision.
 		await send(profile(identity, "Keeper", { type: "reference" }));
+		await send(
+			profile(identity, "Keeper", {
+				type: "reference",
+				png: image.subarray(0, 33).toString("base64"),
+			}),
+			409,
+		);
 		const pilot = uuid(),
 			badge = sample(32, "deac34");
 		await send(

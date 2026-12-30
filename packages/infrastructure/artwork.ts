@@ -1,7 +1,8 @@
 import { randomUUID as uuid } from "node:crypto";
 import { contexts } from "./context.ts";
 import { blobs } from "./blobs.ts";
-import { image, supportsReview } from "./offline-provider.ts";
+import { decodePng } from "./media.ts";
+import { supportsReview } from "./offline-provider.ts";
 import { z } from "zod";
 import { sha, seal } from "./blobs.ts";
 import {
@@ -304,7 +305,7 @@ async function verifyBytes(tx: Tx, r: Art, a: Attempt) {
 		"Missing bytes",
 	);
 	const bytes = Buffer.from(saved.bytes, "base64");
-	requireThat(sha(bytes) === a.candidate.digest, "Corrupt candidate");
+	requireThat(await decodePng(bytes, a.candidate.digest), "Corrupt candidate");
 	return bytes;
 }
 function authorized(r: Art, x: Step, now: number) {
@@ -421,7 +422,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			const bytes = await (await blobs(tx, session.scope, session.root)).read(
 				digest,
 			);
-			requireThat(image(bytes, digest));
+			requireThat(await decodePng(bytes, digest));
 			return bytes;
 		});
 	}
@@ -452,7 +453,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				digest,
 			);
 			requireThat(
-				image(bytes, digest) &&
+				(await decodePng(bytes, digest)) &&
 					(await ctx.resolve(saved.shot)).manifest?.inputs.some(
 						(i) => seal(i) === seal(input),
 					),

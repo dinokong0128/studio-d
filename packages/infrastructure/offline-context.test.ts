@@ -319,6 +319,27 @@ test("offline sealed context to proposal", async (t) => {
 		},
 	);
 	await t.test(
+		"a pinned but truncated candidate never reaches review",
+		async () => {
+			const bytes = image.subarray(0, 33),
+				digest = sha(bytes);
+			await run(s, async (tx) => (await blobs(tx, s, root)).put(bytes, digest));
+			const bad = await issue(other, {
+				role: "reviewer",
+				operation: "inspectImage",
+				schema: "vision/1",
+				candidate: { id: uuid(), revision: uuid(), digest },
+			});
+			const count = fake.calls.length;
+			assert.deepEqual(await execute(bad), {
+				status: "blocked",
+				error: "evidence",
+				calls: 0,
+			});
+			assert.equal(fake.calls.length, count);
+		},
+	);
+	await t.test(
 		"a concurrent approval fences the reader even for identical bytes",
 		async () => {
 			const count: number = fake.calls.length;

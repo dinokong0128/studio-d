@@ -15,7 +15,7 @@ import {
 	type TransactionSql,
 } from "@studio/infrastructure";
 import { blobs } from "@studio/infrastructure";
-import { image, supportsReview } from "@studio/infrastructure";
+import { decodePng, supportsReview } from "@studio/infrastructure";
 
 const id = z.uuid();
 const label = z.string().trim().min(1).max(100);
@@ -210,7 +210,7 @@ export async function studio(
 			}
 			const bytes = Buffer.from(v.png, "base64"),
 				digest = sha(bytes);
-			check(image(bytes, digest));
+			check(await decodePng(bytes, digest));
 			const store = await blobs(tx, s, root);
 			const exists =
 				(await tx`select from stored_blob where digest=${digest}`).length > 0;

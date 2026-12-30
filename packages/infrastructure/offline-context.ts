@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { TransactionSql } from "postgres";
 import { z } from "zod";
 import { blobs, seal } from "./blobs.ts";
+import { decodePng } from "./media.ts";
 import { contexts } from "./context.ts";
 import { authorize, type Scope } from "./manuscript.ts";
 import {
@@ -38,7 +39,10 @@ async function verified(
 	digest: string,
 ) {
 	try {
-		return await store.read(digest);
+		const bytes = await store.read(digest);
+		if (!(await decodePng(bytes, digest)))
+			throw new EvidenceError("Invalid PNG");
+		return bytes;
 	} catch (error) {
 		if (
 			error instanceof Error &&
