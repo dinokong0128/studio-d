@@ -36,8 +36,9 @@ function matchesShot(
 			const revision = saved.context
 				? saved.inputs.find((i) => i.entity === need.entity && i.kind === kind)
 						?.revision
-				: profiles.find((p) => p.entity === need.entity && p.type === kind)
-						?.revision;
+				: profiles.find(
+						(p) => !p.retired && p.entity === need.entity && p.type === kind,
+					)?.revision;
 			return revision !== undefined && revision === action.pins[index];
 		})
 	);
@@ -123,6 +124,72 @@ function Evidence({
 		<small>Checking image…</small>
 	);
 }
+function Replacement({
+	retired,
+	shot,
+	profiles,
+	save,
+}: {
+	retired: Profile;
+	shot: Snapshot["shots"][number];
+	profiles: Profile[];
+	save: (action: Action, message: string) => Promise<void>;
+}) {
+	const choices = profiles.filter(
+		(p) =>
+			p.type === "reference" &&
+			p.approval &&
+			!shot.needs.some((n) => n.entity === p.entity),
+	);
+	const [approval, choose] = useState("");
+	const next = choices.find((p) => p.approval === approval);
+	return (
+		<div>
+			<strong>Retired identity · {retired.name}</strong>
+			{choices.length ? (
+				<>
+					<label>
+						Replace {retired.name} in this shot
+						<select value={approval} onChange={(e) => choose(e.target.value)}>
+							<option value="">Choose an approved identity</option>
+							{choices.map((p) => (
+								<option key={p.entity} value={p.approval ?? ""}>
+									{p.name} · v{p.number}
+								</option>
+							))}
+						</select>
+					</label>
+					<button
+						type="button"
+						disabled={!next}
+						onClick={() =>
+							next &&
+							save(
+								{
+									kind: "replaceReference",
+									shot: shot.id,
+									decision: shot.decision,
+									retired: retired.entity,
+									replacement: next.entity,
+									approval,
+								},
+								"Requirements updated. Review and pin current evidence.",
+							)
+						}
+					>
+						Approve replacement
+					</button>
+				</>
+			) : (
+				<p>
+					Add a new reference with an image in the project library, then return
+					here.
+				</p>
+			)}
+		</div>
+	);
+}
+
 export function Studio({
 	project,
 	d,
@@ -290,14 +357,17 @@ export function Studio({
 				{refreshButton}
 			</section>
 		);
-	const { shots, profiles } = data;
-	const entry = (entity: string) => profiles.find((p) => p.entity === entity);
+	const { shots } = data;
+	const profiles = data.profiles.filter((p) => !p.retired);
+	const entry = (entity: string) =>
+		data.profiles.find((p) => p.entity === entity);
 	const who = (id: string) =>
 		shots.find((x) => x.context === id)?.intent ??
 		w?.steps.find((x) => x.context === id)?.proposal?.intent ??
 		`Previous evidence ${short(id)}`;
 	const editing =
 		typeof panel === "object" ? entry(panel.entity ?? "") : undefined;
+	const affected = data.impacts.filter((i) => i.entity === editing?.entity);
 	const ready = shots.filter((x) => x.ready);
 	const ids = ready.flatMap((x) => (x.context ? [x.context] : []));
 	const scope =
@@ -470,21 +540,51 @@ export function Studio({
 									Current · {describe(editing.value)} ·{" "}
 									{short(editing.revision)}
 								</p>
-								<strong>Used by</strong>
+								<strong>
+									Used by {affected.length} active{" "}
+									{affected.length === 1 ? "shot" : "shots"}
+								</strong>
 								<ul>
-									{data.impacts
-										.filter((x) => x.entity === editing.entity)
-										.map((x) => (
-											<li key={x.title + x.intent}>
-												{x.title} · {x.intent}
-											</li>
-										))}
+									{affected.map((x) => (
+										<li key={x.shot}>
+											{x.title ?? "Untitled chapter"} · {x.intent} ·{" "}
+											{short(x.shot)}
+										</li>
+									))}
 								</ul>
-								<p>
-									This correction replaces current evidence. Previous pins stay
-									in history. For a later story event, create a separate
-									reference and use it only on later shots.
-								</p>
+								{editing.retirement && (
+									<details>
+										<summary>Retire missing identity</summary>
+										<p>
+											Remove {editing.name} from new shots and keep its history.
+											The name stays reserved. Each affected shot will wait for
+											you to choose a replacement.
+										</p>
+										<button
+											type="button"
+											onClick={() =>
+												editing.retirement &&
+												save(
+													{
+														kind: "retire",
+														entity: editing.entity,
+														expected: editing.retirement,
+													},
+													"Identity retired. Review each affected shot to choose a replacement.",
+												)
+											}
+										>
+											Confirm retirement of {editing.name}
+										</button>
+									</details>
+								)}
+								{editing.revision && (
+									<p>
+										This correction replaces current evidence. Previous pins
+										stay in history. For a later story event, create a separate
+										reference and use it only on later shots.
+									</p>
+								)}
 							</>
 						)}
 						<label>
@@ -719,12 +819,14 @@ export function Studio({
 													<strong>{p?.name ?? n.kind}</strong> ·{" "}
 													{input ? describe(input.body.value) : "No pin"}{" "}
 													{input && <small>· {short(input.revision)}</small>}
-													{p && p.revision !== input?.revision && (
-														<p>
-															Current · {describe(p.value)} ·{" "}
-															{short(p.revision)}
-														</p>
-													)}
+													{p &&
+														!p.retired &&
+														p.revision !== input?.revision && (
+															<p>
+																Current · {describe(p.value)} ·{" "}
+																{short(p.revision)}
+															</p>
+														)}
 													{input?.digest && x.ready && (
 														<Evidence
 															project={project}
@@ -747,15 +849,25 @@ export function Studio({
 															/>
 														)}
 												</div>
-												{p && (
-													<button
-														type="button"
-														onClick={() =>
-															open({ type: p.type, entity: p.entity })
-														}
-													>
-														{p.revision ? "Inspect" : "Repair"} {p.name}
-													</button>
+												{p?.retired ? (
+													<Replacement
+														key={x.decision}
+														retired={p}
+														shot={x}
+														profiles={profiles}
+														save={save}
+													/>
+												) : (
+													p && (
+														<button
+															type="button"
+															onClick={() =>
+																open({ type: p.type, entity: p.entity })
+															}
+														>
+															{p.revision ? "Inspect" : "Repair"} {p.name}
+														</button>
+													)
 												)}
 											</div>
 										);

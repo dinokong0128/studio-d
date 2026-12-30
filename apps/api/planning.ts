@@ -77,7 +77,13 @@ export function planning(g: Grant, project: string) {
 			if (g.source !== "local" || !service || !root) throw new Denied();
 			const a = q.action;
 			try {
-				if (a.kind === "profile" || a.kind === "shot" || a.kind === "pin") {
+				if (
+					a.kind === "retire" ||
+					a.kind === "replaceReference" ||
+					a.kind === "profile" ||
+					a.kind === "shot" ||
+					a.kind === "pin"
+				) {
 					// studio() locks the project through contexts(..., true) before
 					// checking shot identity and the parent revision of a profile.
 					await run(true, (tx) => studio(tx, scope, c, root, q));

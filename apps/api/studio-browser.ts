@@ -266,6 +266,43 @@ test("Review a blocked artwork plan and recover the synthetic result", async (t)
 		await click("Approve shot requirements");
 		await page.getByText(/Shot already saved/).waitFor();
 		await page.getByText("Shot plan · 2 of 2 current").waitFor();
+		await page.unroute("**/planner");
+
+		// Retiring an empty identity is a deliberate, separate owner decision.
+		await click("+ New reference");
+		await page.getByLabel("Profile name").fill("Stand-in");
+		await click("Save profile");
+		await click("Add shot");
+		await intent.fill("At the railing");
+		await page.getByLabel(/Stand-in · missing/).check();
+		await click("Approve shot requirements");
+		await click("Repair Stand-in");
+		await page.getByText("Used by 1 active shot").waitFor();
+		await page.getByText(/A light on the pier · At the railing/).waitFor();
+		await page.getByText("Retire missing identity").focus();
+		await page.keyboard.press("Enter");
+		await button("Confirm retirement of Stand-in").focus();
+		await page.keyboard.press("Enter");
+		await page.getByText("Retired identity · Stand-in").waitFor();
+		await page.reload();
+		await page.getByText("Retired identity · Stand-in").waitFor();
+		assert.equal(await button("Stand-in · missing").count(), 0);
+		await click("Add shot");
+		await intent.waitFor();
+		assert.equal(await page.getByLabel(/Stand-in · missing/).count(), 0);
+		await click("← Return to plan");
+		const select = page.getByLabel("Replace Stand-in in this shot");
+		await select.selectOption({ label: "Keeper · v1" });
+		assert.ok(
+			await room.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+		);
+		await select.evaluate((el) => el.scrollIntoView({ block: "center" }));
+		await capture("replacement");
+		await click("Approve replacement");
+		await click("Pin reviewed evidence");
+		await page.getByText("Shot plan · 3 of 3 current").waitFor();
+		await page.getByText(/7 SIM spent/).waitFor();
+		await page.getByAltText("Synthetic candidate", { exact: true }).waitFor();
 	} catch (e) {
 		await capture("failure");
 		console.error((await page.locator("body").innerText()).slice(-1100));

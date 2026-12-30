@@ -56,6 +56,19 @@ export const studioQuery = z.strictObject({
 			value,
 		}),
 		z.strictObject({
+			kind: z.literal("retire"),
+			entity: id,
+			expected: z.string().length(64),
+		}),
+		z.strictObject({
+			kind: z.literal("replaceReference"),
+			shot: id,
+			decision: id,
+			retired: id,
+			replacement: id,
+			approval: id,
+		}),
+		z.strictObject({
 			kind: z.literal("shot"),
 			shot: id,
 			paragraph: z.int().nonnegative(),
@@ -142,13 +155,21 @@ export async function studio(
 			name: string;
 			type: z.infer<typeof kind>;
 			claim: string;
+			profile: string;
+			retired: boolean;
+			empty: boolean;
+			approval: string | null;
 			revision: string | null;
 			number: number | null;
 			value: Record<string, string | number> | null;
 		}[]
 	>`
- select e.id entity,substring(e.stable_key from 9) name,k.predicate as type,k.artifact_id claim,r.revision_id revision,r.revision_no number,r.body->'value' as value
+ select e.id entity,e.profile_id profile,r.event_id approval,
+ coalesce(p.body#>>'{traits,studioStatus}'='retired',false) retired,
+ not exists(select from revision h where h.artifact_id=k.artifact_id) as empty,
+ substring(e.stable_key from 9) name,k.predicate as type,k.artifact_id claim,r.revision_id revision,r.revision_no number,r.body->'value' as value
  from creative_entity e join knowledge_claim k on k.subject_entity=e.id and k.scope_unit is null and e.kind='studio/'||k.predicate
+ left join effective_revision p on p.artifact_id=e.profile_id and p.decision='approve'
  left join effective_revision r on r.artifact_id=k.artifact_id and r.decision='approve'
  where e.continuity_id=${c} and e.stable_key like 'studio/%' and k.predicate in ('style','output','reference') order by e.stable_key`;
 	if (a.kind === "profile") {
@@ -157,7 +178,10 @@ export async function studio(
 		let claim = old?.claim;
 		if (old)
 			check(
-				old.revision === parent && old.name === name && old.type === v.type,
+				!old.retired &&
+					old.revision === parent &&
+					old.name === name &&
+					old.type === v.type,
 			);
 		else {
 			check(!parent);
@@ -222,7 +246,7 @@ export async function studio(
 		const needs = ids.map((entity, i) => {
 			const type = i === 0 ? "style" : i === 1 ? "output" : "reference";
 			const row = rows.find((r) => r.entity === entity && r.type === type);
-			check(row && row.revision === a.pins[i]);
+			check(row && !row.retired && row.revision === a.pins[i]);
 			return {
 				entity,
 				kind: kind.parse(type),
@@ -280,17 +304,60 @@ export async function studio(
 		);
 		return;
 	}
-	const impacts = await tx<{ entity: string; intent: string; title: string }[]>`
- select distinct n->>'entity' entity,r.body#>>'{value,intent}' intent,t.body->>'title' title
+	const impacts = await tx<
+		{
+			entity: string;
+			intent: string;
+			title: string | null;
+			shot: string;
+			decision: string;
+		}[]
+	>`
+ select distinct n->>'entity' entity,r.artifact_id shot,r.event_id decision,r.body#>>'{value,intent}' intent,t.body->>'title' title
  from effective_revision r join story_unit u on u.id=(r.body->>'unit')::uuid
- join effective_revision m on m.artifact_id=u.manuscript_id and m.decision='approve' and m.revision_id::text=r.body->>'evidence'
+ join effective_revision m on m.artifact_id=u.manuscript_id and m.decision='approve' and m.revision_id::text=r.body->>'evidence' and m.event_id::text=r.body#>>'{value,sourceEvent}'
  left join effective_revision t on t.artifact_id=u.plan_id
  cross join lateral jsonb_array_elements(r.body#>'{value,mandatory}') n
- where r.kind='claim' and r.decision='approve' and r.body->>'predicate' like 'shot/%' and u.continuity_id=${c} and u.archived_at is null`;
+ where r.kind='claim' and r.decision='approve' and r.body->>'predicate' like 'shot/%' and u.continuity_id=${c} and u.archived_at is null order by shot,entity`;
+	// A missing approval can also mean a revoked image. Only a placeholder
+	// with no reference revisions at all can be retired here.
+	const profiles = rows.map((row) => ({
+		...row,
+		retirement:
+			row.type === "reference" && row.empty && !row.retired
+				? seal({
+						entity: row.entity,
+						claim: row.claim,
+						impacts: impacts.filter((i) => i.entity === row.entity),
+					})
+				: null,
+	}));
+	if (a.kind === "retire") {
+		const target = profiles.find((p) => p.entity === a.entity);
+		check(target && target.retirement === a.expected);
+		const decision = await repo.propose(
+			target.profile,
+			"entity_profile",
+			{
+				name: target.name,
+				aliases: [],
+				traits: { studioStatus: "retired", impact: a.expected },
+			},
+			null,
+		);
+		await repo.recordDecision(
+			decision.id,
+			"approve",
+			null,
+			"Retire unfilled Studio reference",
+			"entity_profile",
+		);
+		return;
+	}
 	const [run] =
 		await tx`select id from artwork_run where revision_id=${revision}`;
 	const shots = [];
-	for (const row of await tx`select substring(k.predicate from 6) id,e.body->'value' v from knowledge_claim k join effective_revision e on e.artifact_id=k.artifact_id where k.subject_unit=${unit} and k.predicate like 'shot/%' and e.decision='approve' and e.body->>'evidence'=${revision} and e.body#>>'{value,sourceEvent}'=${event} order by k.predicate`) {
+	for (const row of await tx`select substring(k.predicate from 6) id,e.body->'value' v,e.event_id decision,e.artifact_id claim,e.revision_id parent,e.revision_no number from knowledge_claim k join effective_revision e on e.artifact_id=k.artifact_id where k.subject_unit=${unit} and k.predicate like 'shot/%' and e.decision='approve' and e.body->>'evidence'=${revision} and e.body#>>'{value,sourceEvent}'=${event} order by k.predicate`) {
 		const last = await ctx.latest(unit, revision, row.id);
 		const old = last ? await ctx.history(last) : null;
 		const v = row.v;
@@ -307,6 +374,49 @@ export async function studio(
 			needs: v.mandatory,
 			budget: 1048576,
 		};
+		if (a.kind === "replaceReference" && a.shot === shot.id) {
+			const next = rows.find((p) => p.entity === a.replacement);
+			check(
+				!last &&
+					row.decision === a.decision &&
+					rows.some((p) => p.entity === a.retired && p.retired) &&
+					next?.type === "reference" &&
+					!next.retired &&
+					next.approval === a.approval &&
+					shot.participants.includes(a.retired) &&
+					shot.needs.some(
+						(n) => n.kind === "reference" && n.entity === a.retired,
+					) &&
+					!shot.needs.some((n) => n.entity === a.replacement),
+			);
+			const repaired = {
+				...shot,
+				participants: shot.participants.map((e) =>
+					e === a.retired ? a.replacement : e,
+				),
+				needs: shot.needs.map((n) =>
+					n.entity === a.retired ? { ...n, entity: a.replacement } : n,
+				),
+			};
+			const draft = await k.propose(
+				row.claim,
+				{
+					...statement,
+					evidence: revision,
+					value: shotRequirements(repaired, event),
+				},
+				{ id: row.parent, number: row.number },
+			);
+			await repo.recordDecision(
+				draft.id,
+				"approve",
+				null,
+				"Replace retired Studio reference",
+				"claim",
+			);
+			// Pinning remains a separate review of all current evidence.
+			return;
+		}
 		const { manifest, reasons } = await ctx.resolve(shot);
 		const expected = manifest ? seal(manifest) : null;
 		const stale = old && expected !== seal(old);
@@ -328,6 +438,7 @@ export async function studio(
 		const changes = old && stale ? (await ctx.recheck(last)).reasons : reasons;
 		shots.push({
 			id: String(shot.id),
+			decision: String(row.decision),
 			moment: shot.moment,
 			intent: shot.intent,
 			quote: String(span?.quote ?? ""),
@@ -343,7 +454,7 @@ export async function studio(
 	}
 	check(a.kind === "read");
 	return {
-		profiles: Array.from(rows),
+		profiles,
 		impacts: Array.from(impacts),
 		shots,
 		day: Number(source.day),
