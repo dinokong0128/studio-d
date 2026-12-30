@@ -355,17 +355,42 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			steps: input === undefined ? [] : scopeSteps(input),
 		});
 	}
+	// Only the submitted shots matter. A newer pin or damaged file need
+	// not advance planner_epoch. Re-resolve under the command's project lock.
+	async function readyStudio(tx: Tx, revision: string, steps: Step[]) {
+		const ctx = await contexts(tx, session.scope, session.root, false);
+		const seen = new Set<string>();
+		for (const { context, route } of steps) {
+			const prior = await ctx.history(context);
+			const { shot } = prior;
+			requireThat(
+				prior.source.revision === revision &&
+					!seen.has(shot.id) &&
+					supportsReview(route, shot.participants.length) &&
+					(await ctx.latest(shot.unit, revision, shot.id)) === context,
+				"Stale shot",
+			);
+			const fresh = await ctx.resolve(shot);
+			requireThat(
+				fresh.manifest && seal(fresh.manifest) === seal(prior),
+				"Stale evidence",
+			);
+			seen.add(shot.id);
+		}
+	}
 	function startStudio(
 		key: string,
 		revision: string,
 		event: string,
 		steps: unknown,
 	) {
+		const selected = scopeSteps(steps);
 		return store.start(
 			id.parse(key),
 			id.parse(revision),
-			{ control: "active", studio: true, steps: scopeSteps(steps) },
+			{ control: "active", studio: true, steps: selected },
 			id.parse(event),
+			(tx) => readyStudio(tx, revision, selected),
 		);
 	}
 	async function inspect(run: string) {
@@ -757,6 +782,14 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					"Replan",
 				);
 				const { updates, mapping, source } = revision;
+				if (s.studio && input.kind === "replan") {
+					// Uncertain or paid outcomes need the recovery workflow.
+					for (const context of mapping.keys()) {
+						const x = find(r, context);
+						requireThat(x.status === "blocked" && !x.attempts.length);
+					}
+					await readyStudio(tx, r.revision_id, [...updates.values()]);
+				}
 				const superseded = structuredClone(
 					s.steps.filter((x) => updates.has(x.context)),
 				);
@@ -936,6 +969,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					delete s.grant;
 					delete s.grantKey;
 					s.steps = scopeSteps(input.steps);
+					if (s.studio) await readyStudio(tx, r.revision_id, s.steps);
 					delete s.plan;
 					delete s.approval;
 					await send(tx, {

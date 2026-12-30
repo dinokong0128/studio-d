@@ -160,11 +160,13 @@ export async function artworkStore<T>(session: Session) {
 		revision: string,
 		initial: T,
 		event?: string,
+		validate?: (tx: Tx) => Promise<void>,
 	) {
 		return command(
 			key,
 			event ? { revision, initial, event } : { revision, initial },
 			async (tx) => {
+				await validate?.(tx);
 				const [existing] =
 					await tx`select id from artwork_run where revision_id=${revision}`;
 				if (

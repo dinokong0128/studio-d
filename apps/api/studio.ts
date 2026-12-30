@@ -291,9 +291,8 @@ export async function studio(
 		await tx`select id from artwork_run where revision_id=${revision}`;
 	const shots = [];
 	for (const row of await tx`select substring(k.predicate from 6) id,e.body->'value' v from knowledge_claim k join effective_revision e on e.artifact_id=k.artifact_id where k.subject_unit=${unit} and k.predicate like 'shot/%' and e.decision='approve' and e.body->>'evidence'=${revision} and e.body#>>'{value,sourceEvent}'=${event} order by k.predicate`) {
-		const [last] =
-			await tx`select id from shot_attempt where unit_id=${unit} and revision_id=${revision} and manifest#>>'{shot,id}'=${row.id} and actor_id=${s.actor} order by created_at desc,id limit 1`;
-		const old = last ? await ctx.history(last.id) : null;
+		const last = await ctx.latest(unit, revision, row.id);
+		const old = last ? await ctx.history(last) : null;
 		const v = row.v;
 		const shot: Shot = old?.shot ?? {
 			id: row.id,
@@ -312,11 +311,7 @@ export async function studio(
 		const expected = manifest ? seal(manifest) : null;
 		const stale = old && expected !== seal(old);
 		if (a.kind === "pin" && a.shot === row.id) {
-			check(
-				a.previous === (last?.id ?? null) &&
-					a.expected === expected &&
-					(!old || stale),
-			);
+			check(a.previous === last && a.expected === expected && (!old || stale));
 			check((await ctx.queue(uuid(), shot)).manifest);
 			return;
 		}
@@ -330,15 +325,14 @@ export async function studio(
 				digest: i.digest,
 			})),
 		);
-		const changes =
-			old && stale ? (await ctx.recheck(last.id)).reasons : reasons;
+		const changes = old && stale ? (await ctx.recheck(last)).reasons : reasons;
 		shots.push({
 			id: String(shot.id),
 			moment: shot.moment,
 			intent: shot.intent,
 			quote: String(span?.quote ?? ""),
 			paragraph: Number(span?.paragraph),
-			context: last ? String(last.id) : null,
+			context: last,
 			expected,
 			needs: shot.needs,
 			inputs,
