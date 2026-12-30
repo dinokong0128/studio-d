@@ -197,4 +197,23 @@ test("retire only empty identities against the reviewed impacts, then replace on
 	assert.equal((await profile(revoke)).retirement, null);
 	await assert.rejects(send(stale), PlannerConflict);
 	assert.equal((await read()).workflow, null);
+
+	await t.test(
+		"Studio commands cannot inherit weaker gates from a legacy run",
+		async () => {
+			const legacy = await service.start(uuid(), revision);
+			await assert.rejects(
+				send({
+					kind: "scope",
+					key: uuid(),
+					...legacy,
+					steps: [
+						{ context: uuid(), route: "compact", requires: [], omit: [] },
+					],
+				}),
+				PlannerConflict,
+			);
+			assert.equal((await service.inspect(legacy.run)).version, legacy.version);
+		},
+	);
 });

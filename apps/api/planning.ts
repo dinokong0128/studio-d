@@ -102,7 +102,9 @@ export function planning(g: Grant, project: string) {
 				// workflow command. This snapshot only binds the requested chapter.
 				if (a.kind === "start")
 					return await service.startStudio(a.key, q.revision, q.event, a.steps);
-				if (a.run !== data.run) throw new PlannerConflict();
+				// Legacy runs do not require the Studio approval and readiness gates.
+				// Never let a Studio command inherit those looser rules.
+				if (a.run !== data.run || !data.studioRun) throw new PlannerConflict();
 				const { key, run: target, version, ...command } = a;
 				if (a.kind === "simulate" && a.expires > Date.now() + 610000)
 					throw new PlannerConflict();

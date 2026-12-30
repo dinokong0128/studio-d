@@ -355,7 +355,7 @@ export async function studio(
 		return;
 	}
 	const [run] =
-		await tx`select id from artwork_run where revision_id=${revision}`;
+		await tx`select id, state->>'studio'='true' as studio from artwork_run where revision_id=${revision}`;
 	const shots = [];
 	for (const row of await tx`select substring(k.predicate from 6) id,e.body->'value' v,e.event_id decision,e.artifact_id claim,e.revision_id parent,e.revision_no number from knowledge_claim k join effective_revision e on e.artifact_id=k.artifact_id where k.subject_unit=${unit} and k.predicate like 'shot/%' and e.decision='approve' and e.body->>'evidence'=${revision} and e.body#>>'{value,sourceEvent}'=${event} order by k.predicate`) {
 		const last = await ctx.latest(unit, revision, row.id);
@@ -460,5 +460,6 @@ export async function studio(
 		day: Number(source.day),
 		moment: String(source.moment),
 		run: run ? String(run.id) : null,
+		studioRun: run?.studio === true,
 	};
 }
