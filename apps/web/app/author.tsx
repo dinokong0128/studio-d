@@ -75,6 +75,16 @@ export function ChapterEditor({
 		return () => window.removeEventListener("beforeunload", warn);
 	}, [dirty]);
 	const d = sheet?.draft;
+	// After a lost create response the form still owns the proposed day.
+	const [day, setDay] = useState("1");
+	// Only a day changed since it was sent can correct the saved one.
+	const [dayState, setDayState] = useState<"new" | "sent" | "changed">("new");
+	const correcting =
+		!d &&
+		newer &&
+		dayState === "changed" &&
+		day !== "" &&
+		Number(day) !== newer.day;
 	const base = newer?.base ?? d?.base;
 	function show(next: AuthorSheet) {
 		setSheet(next);
@@ -88,6 +98,8 @@ export function ChapterEditor({
 		const latest = await api.sheet(project, change.unit);
 		if (change.kind === "create" || change.kind === "edit") {
 			setNewer(latest.draft);
+			if (dayState === "sent" && latest.draft?.day != null)
+				setDay(String(latest.draft.day));
 			setError(
 				"A newer version of this chapter exists. Your text is still here and is not saved. Compare it with the newer version below, then save again to replace it.",
 			);
@@ -113,13 +125,17 @@ export function ChapterEditor({
 		setError("");
 		setNotice("");
 		let saved = false;
+		// A lost response may hide a saved day, so later changes count from here.
+		if (change.kind === "create" && dayState === "new") setDayState("sent");
 		try {
 			const r = await api.edit({ project, change });
 			saved = true;
 			setDirty(false);
+			setNewer(null);
+			setDayState("sent");
+			setReason("");
 			refresh();
 			show(await api.sheet(project, r.unit));
-			setReason("");
 			setNotice(
 				r.attempt
 					? "Shot evidence saved. No generation was requested."
@@ -206,6 +222,7 @@ export function ChapterEditor({
 					{newer && (
 						<details open>
 							<summary>Newer saved version</summary>
+							<p>Saved story day {newer.day ?? "unknown"}</p>
 							<h3>{newer.title}</h3>
 							<p>{newer.synopsis}</p>
 							<p className="newer">{newer.text}</p>
@@ -226,11 +243,22 @@ export function ChapterEditor({
 							};
 							void submit(
 								base
-									? { kind: "edit", unit: d?.unit ?? fresh, base, ...content }
+									? {
+											kind: "edit",
+											unit: d?.unit ?? fresh,
+											base,
+											...content,
+											correction: correcting
+												? {
+														day: Number(day),
+														reason: note,
+													}
+												: undefined,
+										}
 									: {
 											kind: "create",
 											unit: fresh,
-											day: Number(f.get("day")),
+											day: Number(day),
 											...content,
 										},
 							);
@@ -262,8 +290,25 @@ export function ChapterEditor({
 									type="number"
 									min={-1000000}
 									max={1000000}
-									defaultValue={1}
+									value={day}
+									onChange={(e) => {
+										setDay(e.target.value);
+										if (dayState === "sent") setDayState("changed");
+									}}
 									required
+								/>
+							</label>
+						)}
+						{correcting && (
+							<label>
+								Reason for story day correction
+								<input
+									name="dayReason"
+									required
+									pattern=".*\S.*"
+									maxLength={180}
+									value={reason}
+									onChange={(e) => setReason(e.target.value)}
 								/>
 							</label>
 						)}
