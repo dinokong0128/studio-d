@@ -31,3 +31,4 @@ export { decodePng } from "./media.ts";
 export { image, supportsReview } from "./offline-provider.ts";
 export { blobs, seal, sha } from "./blobs.ts";
 export { archiveLimit, archiveSize } from "./portable.ts";
+export {productionAction} from "./production.ts";

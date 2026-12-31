@@ -1,10 +1,23 @@
 import { randomUUID as uuid } from "node:crypto";
 import { contexts } from "./context.ts";
-import { blobs } from "./blobs.ts";
+import { archiveLimit, archiveSize } from "./portable.ts";
 import { decodePng } from "./media.ts";
 import { supportsReview } from "./offline-provider.ts";
 import { z } from "zod";
-import { sha, seal } from "./blobs.ts";
+import {
+	applyLettering,
+	productionAction,
+	type Lettering,
+	type Edition,
+	type StyleLock,
+} from "./production.ts";
+import {
+	localDestination,
+	putVerified,
+	type Entry,
+	type Destination,
+} from "./edition-store.ts";
+import { blobs, canonical, sha, seal } from "./blobs.ts";
 import {
 	artworkStore,
 	type Run,
@@ -38,6 +51,8 @@ const spec = z.strictObject({
 });
 const plan = z.array(spec).min(1).max(32);
 const grant = z.strictObject({
+	pilot: id.optional(),
+	lock: id.optional(),
 	acknowledge: z.array(id).max(160).optional(),
 	plan: z.string().length(64),
 	contexts: ids.min(1),
@@ -48,7 +63,11 @@ const grant = z.strictObject({
 	expires: z.int().positive(),
 });
 const choice = z.union([
-	z.strictObject({ context: id, exclude: z.literal(true) }),
+	z.strictObject({
+		context: id,
+		exclude: z.literal(true),
+		reason: z.string().trim().min(1).max(300).optional(),
+	}),
 	z.strictObject({
 		context: id,
 		candidate: id,
@@ -96,6 +115,13 @@ const command = z.discriminatedUnion("kind", [
 ]);
 type Intent = z.infer<typeof spec>;
 type Attempt = {
+	derivative?: {
+		parent: string;
+		original: string;
+		layer: Lettering;
+		mask: string;
+		changed: number;
+	};
 	id: string;
 	payload: string;
 	intent: string;
@@ -162,6 +188,9 @@ type State = {
 	retired?: Attempt[];
 	plan?: string;
 	studio?: true;
+	style?: StyleLock;
+	edition?: Edition;
+	priorEdition?: Edition;
 	approval?: z.infer<typeof approval>;
 	source?: { revision: string; event: string; hash: string; spans: string[] };
 	package?: unknown;
@@ -179,6 +208,11 @@ type Fault =
 	| "storage"
 	| "archive";
 export type Laboratory = {
+	destination?: Destination;
+	inspectSubmission?: (
+		id: string,
+		parts: ReadonlyArray<{ role: string; digest: string; bytes: Buffer }>,
+	) => void;
 	largeImage?: boolean;
 	fault?: (id: string, n: number) => Fault | undefined;
 	checkpoint?: (
@@ -223,7 +257,9 @@ function attempts(state: State) {
 function used(x: Step) {
 	return (
 		(x.prior ?? 0) +
-		x.attempts.filter((a) => a.status !== "unsent" && !a.releasedUnsent).length
+		x.attempts.filter(
+			(a) => !a.derivative && a.status !== "unsent" && !a.releasedUnsent,
+		).length
 	);
 }
 function total(state: State) {
@@ -308,6 +344,39 @@ async function verifyBytes(tx: Tx, r: Art, a: Attempt) {
 	requireThat(await decodePng(bytes, a.candidate.digest), "Corrupt candidate");
 	return bytes;
 }
+function ordered(r: Art) {
+	const s = r.state;
+	return JSON.parse(
+		JSON.stringify({
+			run: r.id,
+			revision: r.revision_id,
+			source: s.source,
+			plan: s.plan,
+			approval: s.approval,
+			style: s.style,
+			budget: total(s),
+			slots: s.steps.map((x) => {
+				const choice = x.selected;
+				const a =
+					choice && "candidate" in choice
+						? x.attempts.find((a) => a.candidate?.id === choice.candidate)
+						: undefined;
+				return {
+					context: x.context,
+					shot: x.shot,
+					manifest: x.manifest,
+					route: x.route,
+					requires: x.requires,
+					choice,
+					attempt: a?.id,
+					candidate: a?.candidate,
+					derivative: a?.derivative,
+					qa: a?.qa,
+				};
+			}),
+		}),
+	);
+}
 function authorized(r: Art, x: Step, now: number) {
 	const g = r.state.grant;
 	return (
@@ -317,6 +386,8 @@ function authorized(r: Art, x: Step, now: number) {
 		(!r.state.studio ||
 			(r.state.approval?.plan === g.plan &&
 				seal(g.contexts) === seal(r.state.approval.contexts))) &&
+		(!g.pilot || g.pilot === x.context) &&
+		(!g.lock || r.state.style?.decision === g.lock) &&
 		g.contexts.includes(x.context) &&
 		g.expires > now &&
 		x.requires.every((k) => find(r, k).status === "selected")
@@ -336,6 +407,8 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 	const store = await artworkStore<State>(session);
 	const { transaction, load, save, send, boss, queue } = store;
 	const { project } = session.scope;
+	const destination =
+		lab.destination ?? localDestination(session.root, project);
 	function scopeSteps(input: unknown): Step[] {
 		const list = plan.parse(input);
 		graph(list);
@@ -400,9 +473,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			return {
 				...r,
 				budget: total(r.state),
+				reviewDigest: seal(ordered(r)),
 				history: Array.from(
 					await tx`select id,actor_id,run,version,cause,kind,occurred_at,
- (evidence #- '{attempt,bytes}') - 'bytes' as evidence
+ (evidence #- '{attempt,bytes}') - 'bytes' - 'maskBytes' as evidence
  from artwork_history where run=${run} order by version`,
 				),
 			};
@@ -528,6 +602,14 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 		const g = r.state.grant;
 		if (!g || r.state.control !== "active") return;
 		for (const x of r.state.steps) {
+			if (g.pilot && x.context !== g.pilot) continue;
+			if (
+				r.state.studio &&
+				r.state.steps.some((item) =>
+					["ready", "claimed", "admitted", "stored"].includes(item.status),
+				)
+			)
+				break;
 			if (x.status !== "waiting" || !g.contexts.includes(x.context)) continue;
 			const before = x.status;
 			if (x.requires.some((k) => find(r, k).status === "excluded"))
@@ -714,6 +796,374 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			await save(tx, r, cause, "proposal", r.state);
 		});
 	}
+	// The portable format also contains base64 outcomes and JSON history.
+	// Reserve room for a full bounded raster plus command and settlement evidence.
+	async function roomForOutcome(tx: Tx) {
+		return (
+			(await archiveSize(tx, session.scope)) + 2 * 1024 * 1024 <= archiveLimit
+		);
+	}
+	async function checkedCandidate(
+		tx: Tx,
+		r: Art,
+		c: { context: string; candidate: string; digest: string },
+	) {
+		const x = find(r, c.context);
+		const a = x.attempts.find((item) => item.candidate?.id === c.candidate);
+		requireThat(
+			a?.status === "verified" &&
+				!a.invalidated &&
+				a.qa &&
+				a.candidate?.digest === c.digest,
+		);
+		requireThat(!a.qa.findings.some((f) => f.severity === "blocker"));
+		const p = await preview(tx, session, x, r.id, a.id);
+		requireThat(
+			p.status === "ready" &&
+				exact(r, x, p) &&
+				(await verifyChildren(tx, r, x)),
+			"Stale candidate",
+		);
+		await readyStudio(tx, r.revision_id, [x]);
+		const bytes = await verifyBytes(tx, r, a);
+		return { x, a, p, bytes, qa: a.qa };
+	}
+	async function checkStyle(tx: Tx, r: Art) {
+		const lock = r.state.style;
+		requireThat(lock && lock.plan === r.state.plan);
+		const { qa, bytes } = await checkedCandidate(tx, r, lock);
+		requireThat(!qa.findings.length && seal(qa) === lock.qa);
+		return bytes;
+	}
+	async function validateSet(tx: Tx, r: Art, expected: string) {
+		const s = r.state;
+		requireThat(
+			s.plan &&
+				s.approval &&
+				s.grant &&
+				!s.grant.pilot &&
+				!total(s).held &&
+				!total(s).frozen,
+		);
+		requireThat(
+			seal(ordered(r)) === expected &&
+				s.steps.some((x) => x.status === "selected"),
+		);
+		if (s.grant.lock) await checkStyle(tx, r);
+		for (const x of s.steps) {
+			const choice = x.selected;
+			requireThat(choice);
+			if ("exclude" in choice)
+				requireThat(choice.reason && x.status === "excluded");
+			else {
+				requireThat(
+					x.status === "selected" && s.approval.contexts.includes(x.context),
+				);
+				const { qa } = await checkedCandidate(tx, r, choice);
+				requireThat(
+					choice.waiver === (qa.findings.length ? seal(qa) : undefined),
+				);
+			}
+		}
+	}
+	async function production(
+		key: string,
+		run: string,
+		version: number,
+		raw: unknown,
+	) {
+		const input = productionAction.parse(raw);
+		const result = await store.command(
+			id.parse(key),
+			{ run, version, production: input },
+			async (tx) => {
+				const r = await load(tx, id.parse(run)),
+					s = r.state;
+				requireThat(
+					r.version === version &&
+						s.studio &&
+						s.control === "active" &&
+						s.approval &&
+						s.grant,
+				);
+				if (input.kind === "reopenSet") {
+					requireThat(s.edition?.id === input.approval);
+					s.priorEdition = s.edition;
+					delete s.edition;
+					delete s.archive;
+				} else if (input.kind === "archiveSet") {
+					const e = s.edition;
+					requireThat(
+						e && e.id === input.approval && e.digest === input.expected,
+					);
+					requireThat(!e.destination || e.destination === destination.id);
+					await validateSet(tx, r, input.expected);
+					e.destination = destination.id;
+					e.job = key;
+					delete e.issue;
+					delete e.manifest;
+					delete s.archive;
+				} else {
+					requireThat(!s.edition);
+					if (input.kind === "approveSet") {
+						await validateSet(tx, r, input.expected);
+						s.edition = {
+							id: key,
+							digest: input.expected,
+							verified: {},
+							supersedes: s.priorEdition?.id,
+						};
+					} else {
+						const { x, a, bytes, p, qa } = await checkedCandidate(tx, r, input);
+						requireThat(["review", "selected"].includes(x.status));
+						if (input.kind === "lockStyle") {
+							requireThat(
+								!s.style &&
+									input.plan === s.plan &&
+									s.grant.pilot === x.context &&
+									!qa.findings.length,
+							);
+							s.style = {
+								context: input.context,
+								candidate: input.candidate,
+								digest: input.digest,
+								plan: input.plan,
+								qa: seal(qa),
+								decision: key,
+							};
+						} else {
+							// Re-edit against clean pixels so text never accumulates on the raster.
+							const original = a.derivative?.original ?? input.candidate;
+							const clean = x.attempts.find(
+								(item) => item.candidate?.id === original,
+							);
+							requireThat(
+								clean && !clean.invalidated && clean.status === "verified",
+							);
+							requireThat(await roomForOutcome(tx), "Backup capacity");
+							const edited = await applyLettering(
+								clean === a ? bytes : await verifyBytes(tx, r, clean),
+								input.layer,
+							);
+							const candidate = {
+								id: uuid(),
+								revision: uuid(),
+								digest: sha(edited.bytes),
+							};
+							const derivative = {
+								parent: input.candidate,
+								original,
+								layer: input.layer,
+								mask: sha(edited.stencil),
+								changed: edited.changed,
+							};
+							const attempt: Attempt = {
+								id: uuid(),
+								payload: seal(derivative),
+								intent: key,
+								held: 0,
+								actual: 0,
+								status: "verified",
+								candidate,
+								derivative,
+								qa: review(p, candidate, edited.bytes, false),
+							};
+							x.attempts.push(attempt);
+							await save(tx, r, attempt.id, "outcome", {
+								context: x.context,
+								attempt: { ...attempt, bytes: edited.bytes.toString("base64") },
+								maskBytes: edited.stencil.toString("base64"),
+							});
+						}
+					}
+				}
+				await save(tx, r, key, input.kind, {
+					input,
+					edition: s.edition,
+					ordered: input.kind === "approveSet" ? ordered(r) : undefined,
+					style: s.style,
+				});
+				return r;
+			},
+		);
+		if (input.kind === "archiveSet") await archiveEdition(run, key);
+		return result;
+	}
+
+	async function archiveEdition(run: string, job: string) {
+		// The committed owner intent precedes I/O. No connection or row lock
+		// is held while the private destination is being contacted.
+		const pending = await transaction(false, async (tx) => {
+			const r = await load(tx, run),
+				e = r.state.edition;
+			if (!e || e.job !== job || e.manifest) return;
+			const objects = new Map<string, { entry: Entry; bytes: Buffer }>();
+			const prefix = `${project}-${r.revision_id}-${e.id}`;
+			const add = (name: string, mime: Entry["mime"], bytes: Buffer) => {
+				const digest = sha(bytes);
+				const entry = {
+					name:
+						prefix +
+						"-" +
+						name +
+						"-" +
+						digest +
+						(mime === "image/png" ? ".png" : ".json"),
+					size: bytes.length,
+					digest,
+					mime,
+				};
+				objects.set(entry.name, { entry, bytes });
+			};
+			const records = [];
+			for (const [i, x] of r.state.steps.entries()) {
+				const pick = x.selected;
+				if (!pick || !("candidate" in pick)) continue;
+				const a = x.attempts.find((v) => v.candidate?.id === pick.candidate);
+				requireThat(a);
+				add(
+					`final-${i + 1}-${pick.candidate}`,
+					"image/png",
+					await verifyBytes(tx, r, a),
+				);
+				const ctx = await contexts(tx, session.scope, session.root, false);
+				const inputs = await ctx.history(x.context);
+				const lineage = [];
+				let current: Attempt | undefined = a;
+				while (current) {
+					const { candidate, derivative }: Attempt = current;
+					requireThat(candidate);
+					if (current !== a)
+						add(
+							`original-${candidate.id}`,
+							"image/png",
+							await verifyBytes(tx, r, current),
+						);
+					lineage.push({
+						candidate,
+						derivative,
+						qa: current.qa,
+						attempt: current.id,
+						payload: current.payload,
+					});
+					if (!derivative) break;
+					const [mask] =
+						await tx`select evidence->>'maskBytes' bytes from artwork_history where run=${run} and cause=${current.id} and kind='outcome'`;
+					const bytes = Buffer.from(mask.bytes, "base64");
+					requireThat(sha(bytes) === derivative.mask);
+					add(`mask-${candidate.id}`, "image/png", bytes);
+					current = x.attempts.find(
+						(v) => v.candidate?.id === derivative.parent,
+					);
+					requireThat(current && lineage.length <= x.attempts.length);
+				}
+				records.push({ context: x.context, inputs, lineage });
+			}
+			for (const record of records)
+				for (const pin of record.inputs.inputs)
+					if (pin.digest)
+						add(
+							"reference",
+							"image/png",
+							await (await blobs(tx, session.scope, session.root)).read(
+								pin.digest,
+							),
+						);
+			if (r.state.style) add("style", "image/png", await checkStyle(tx, r));
+			const provenance =
+				await tx`select kind,cause,actor_id,evidence from artwork_history where run=${run} and kind in ('approvePlan','grant','admitted','lockStyle','select','approveSet') and version <= (select version from artwork_history where run=${run} and cause=${e.id} and kind='approveSet') order by version`;
+			add(
+				"evidence",
+				"application/json",
+				Buffer.from(
+					JSON.stringify({ records, provenance, ordered: ordered(r) }),
+				),
+			);
+			return {
+				objects: [...objects.values()].sort(
+					(a, b) =>
+						Number(b.entry.name.includes("-final-")) -
+						Number(a.entry.name.includes("-final-")),
+				),
+				prefix,
+				approval: e.id,
+				expected: e.digest,
+				prior: e.identities ?? e.verified,
+			};
+		});
+		if (!pending) return;
+		const receipts: Record<string, string> = {};
+		async function checkpoint(issue?: string, manifest?: string) {
+			return transaction(true, async (tx) => {
+				const r = await load(tx, run),
+					e = r.state.edition;
+				if (!e || e.job !== job || e.manifest) return false;
+				if (manifest) await validateSet(tx, r, e.digest);
+				e.identities = { ...pending?.prior, ...receipts };
+				e.verified = receipts;
+				e.issue = issue;
+				e.manifest = manifest;
+				r.state.archive = manifest;
+				await save(
+					tx,
+					r,
+					job,
+					manifest ? "verified" : issue ? "incomplete" : "progress",
+					{ approval: e.id, receipts, issue, manifest },
+				);
+				return true;
+			});
+		}
+		const active = () =>
+			transaction(false, async (tx) => {
+				const e = (await load(tx, run)).state.edition;
+				return e?.job === job && !e.manifest;
+			});
+		try {
+			for (const { entry, bytes } of pending.objects) {
+				if (!(await active())) return;
+				receipts[entry.name] = await putVerified(
+					destination,
+					entry,
+					bytes,
+					pending.prior[entry.name],
+				);
+				if (!(await checkpoint())) return;
+			}
+			const manifest = Buffer.from(
+				canonical({
+					format: "studio-art/1",
+					project,
+					run,
+					approval: pending.approval,
+					expected: pending.expected,
+					objects: pending.objects.map(({ entry }) => ({
+						...entry,
+						id: receipts[entry.name],
+					})),
+				}),
+			);
+			const entry: Entry = {
+				name: `${pending.prefix}-manifest.json`,
+				mime: "application/json",
+				size: manifest.length,
+				digest: sha(manifest),
+			};
+			if (!(await active())) return;
+			receipts[entry.name] = await putVerified(
+				destination,
+				entry,
+				manifest,
+				pending.prior[entry.name],
+			);
+			await checkpoint(undefined, entry.digest);
+		} catch {
+			await checkpoint(
+				"Archive incomplete. Check destination access, file integrity and current evidence before retrying.",
+			);
+		}
+	}
+
 	async function control(
 		key: string,
 		run: string,
@@ -769,7 +1219,9 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			const r = await load(tx, id.parse(run)),
 				s = r.state;
 			requireThat(
-				(!validation || validation.epoch === (await clock(tx)).epoch) &&
+				!s.edition &&
+					(!s.studio || input.kind !== "archive") &&
+					(!validation || validation.epoch === (await clock(tx)).epoch) &&
 					version === r.version &&
 					(s.control !== "completed" || input.kind === "reconcile") &&
 					(s.control !== "cancelled" ||
@@ -840,6 +1292,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				delete s.grant;
 				delete s.grantKey;
 				delete s.approval;
+				delete s.style;
 				s.plan = seal([r.id, key, source, s.steps]);
 				await save(tx, r, key, input.kind, {
 					input,
@@ -971,6 +1424,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					delete s.grantKey;
 					s.steps = scopeSteps(input.steps);
 					if (s.studio) await readyStudio(tx, r.revision_id, s.steps);
+					delete s.style;
 					delete s.plan;
 					delete s.approval;
 					await send(tx, {
@@ -1004,6 +1458,29 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							s.approval?.plan === g.plan &&
 								seal(g.contexts) === seal(s.approval.contexts),
 						);
+						requireThat(
+							g.expires <= now + 610000 && g.attempts === 1 && !g.corrections,
+						);
+						if (g.contexts.length > 1) {
+							if (g.pilot) {
+								requireThat(
+									!s.style &&
+										!g.lock &&
+										g.cap === 10 &&
+										g.contexts.includes(g.pilot) &&
+										!find(r, g.pilot).requires.length &&
+										(!s.grant || s.grant.pilot === g.pilot),
+								);
+							} else {
+								requireThat(
+									s.style &&
+										s.style.plan === s.plan &&
+										g.lock === s.style.decision &&
+										g.cap === g.contexts.length * 10,
+								);
+								await checkStyle(tx, r);
+							}
+						} else requireThat(!g.pilot && !g.lock && g.cap === 10);
 						for (const c of g.contexts) {
 							const x = find(r, c);
 							requireThat(exact(r, x, await preview(tx, session, x, c, key)));
@@ -1040,6 +1517,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							"Incomplete scope",
 						);
 						requireThat(x.status !== "claimed" && x.status !== "admitted");
+						if (g.pilot && c !== g.pilot) continue;
 						// An already accepted effect, refusal or ambiguous attempt is never
 						// reopened by a grant. Retry only unsent work or confirmed rejection.
 						const previous = last(x);
@@ -1121,8 +1599,10 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					for (const c of input.choices) {
 						const x = find(r, c.context);
 						requireThat(!["admitted", "unknown", "stored"].includes(x.status));
-						if ("exclude" in c) x.status = "excluded";
-						else {
+						if ("exclude" in c) {
+							requireThat(!s.studio || c.reason);
+							x.status = "excluded";
+						} else {
 							const a = x.attempts.find((a) => a.candidate?.id === c.candidate);
 							requireThat(
 								// A failed correction does not revoke an earlier verified candidate.
@@ -1135,6 +1615,12 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 									a.qa &&
 									a.candidate?.digest === c.digest,
 							);
+							if (s.studio) {
+								await readyStudio(tx, r.revision_id, [x]);
+								requireThat(
+									!a.qa.findings.some((f) => f.severity === "blocker"),
+								);
+							}
 							await verifyBytes(tx, r, a);
 							requireThat(
 								c.waiver === (a.qa.findings.length ? seal(a.qa) : undefined),
@@ -1294,6 +1780,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				x.status = "review";
 			}
 
+			if (r.state.studio) await propagate(tx, r);
 			await save(tx, r, a.id, "review", {
 				context,
 				attempt: a,
@@ -1400,6 +1887,14 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					return;
 				}
 				const budget = total(r.state);
+				const pilot = g?.lock
+					? await checkStyle(tx, r).catch(() => null)
+					: undefined;
+				if (pilot === null) {
+					block(x, "pilot evidence changed");
+					await save(tx, r, attempt, "denied", { context, reason: x.reason });
+					return;
+				}
 				const base = x.attempts
 					.slice()
 					.reverse()
@@ -1432,6 +1927,15 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					budget.held + budget.spent + 10 > g.cap
 				)
 					block(x, "limit");
+				else if (r.state.studio && !(await roomForOutcome(tx)))
+					block(x, "backup capacity");
+				else if (
+					pilot &&
+					(!supportsReview(x.route, p.prepared.images.length + 1) ||
+						p.prepared.images.reduce((n, b) => n + b.length, pilot.length) >
+							4194304)
+				)
+					block(x, "pilot capacity");
 				else {
 					const correction = base
 						? {
@@ -1442,8 +1946,25 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 							}
 						: null;
 					if (base) await verifyBytes(tx, r, base);
-					const intent = seal([g.plan, x.context, correction]);
-					const payload = seal([p.prepared.digest, intent]);
+					const intent = seal([
+						g.plan,
+						x.context,
+						correction,
+						r.state.style ?? null,
+					]);
+					const parts = p.prepared.request.references.map((ref, index) => ({
+						role: String(ref.role),
+						digest: ref.digest,
+						bytes: p.prepared.images[index],
+					}));
+					if (pilot && r.state.style)
+						parts.unshift({
+							role: "pilot-style",
+							digest: r.state.style.digest,
+							bytes: pilot,
+						});
+					const delivery = parts.map(({ role, digest }) => ({ role, digest }));
+					const payload = seal([p.prepared.digest, intent, delivery]);
 					const a: Attempt = {
 						id: attempt,
 						grantKey: r.state.grantKey,
@@ -1458,11 +1979,14 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						context,
 						attempt: a,
 						request: p.prepared.request,
+						delivery,
+						style: r.state.style,
 						correction,
 						fence,
 					});
-					return { payload, n: used(x), prepared: p.prepared };
+					return { payload, n: used(x), prepared: p.prepared, parts };
 				}
+				if (r.state.studio) await propagate(tx, r);
 				await save(tx, r, attempt, "denied", { context, reason: x.reason });
 			});
 			if (!admission) return;
@@ -1486,7 +2010,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					authorized(r, x, time.now)
 				);
 			});
-			const { prepared, payload, n } = admission;
+			const { prepared, payload, n, parts } = admission;
 			if (!current) {
 				// Only the live continuation that still owns the unsent request can
 				// release it. Recovery after process death has no such proof.
@@ -1518,6 +2042,11 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 			requireThat(
 				seal(prepared.images.map(sha)) ===
 					seal(prepared.request.references.map((i) => i.digest)),
+			);
+			requireThat(parts.every((part) => sha(part.bytes) === part.digest));
+			lab.inspectSubmission?.(
+				context,
+				parts.map((part) => ({ ...part, bytes: Buffer.from(part.bytes) })),
 			);
 			await lab.checkpoint?.("submit", context);
 			const fault = lab.fault?.(context, n);
@@ -1599,6 +2128,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 						await queueReview(tx, r, x, a);
 					}
 				}
+				if (r.state.studio) await propagate(tx, r);
 				await save(tx, r, attempt, "outcome", {
 					context,
 					attempt: bytes ? { ...a, bytes: bytes.toString("base64") } : a,
@@ -1659,7 +2189,8 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					r.state.control === "active"
 				) {
 					x.epoch++;
-					await dispatch(tx, r, x);
+					if (r.state.studio) await refresh(tx, r, x);
+					else await dispatch(tx, r, x);
 					await save(tx, r, uuid(), "reclaimed", {
 						context: x.context,
 						epoch: x.epoch,
@@ -1704,6 +2235,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 	return {
 		start,
 		startStudio,
+		production,
 		inspect,
 		candidateBytes,
 		referenceBytes,
