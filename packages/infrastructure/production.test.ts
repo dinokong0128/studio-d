@@ -1,4 +1,5 @@
-import test from "node:test";
+import test, { after } from "node:test";
+import { client } from "./index.ts";
 import assert from "node:assert/strict";
 import { randomUUID as uuid } from "node:crypto";
 import { artwork } from "./artwork.ts";
@@ -15,8 +16,10 @@ import {
 	type Destination,
 } from "./edition-store.ts";
 
+after(() => client.end());
+
 test("ten-shot studio: separate pilot, locked batch, exact repair, selection, resumable approval and archive", async (t) => {
-	const f = await tideglass(t);
+	const f = await tideglass(t, true);
 	const { s, root, setup, run, revision, independent } = f;
 	const list = Array.from({ length: 10 }, () => uuid());
 	const steps = list.map((context, i) => ({
