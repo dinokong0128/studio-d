@@ -219,8 +219,13 @@ export function prepare(task: Assignment, input: Material) {
 		images,
 	} as const;
 }
-type Prepared = Extract<ReturnType<typeof prepare>, { status: "ready" }>;
-function validate(json: string, { request, digest }: Prepared) {
+export function responseSchema(role: "planner" | "reviewer") {
+	return z.toJSONSchema(role === "planner" ? plan : vision, {
+		target: "draft-7",
+	});
+}
+export type Prepared = Extract<ReturnType<typeof prepare>, { status: "ready" }>;
+export function validate(json: string, { request, digest }: Prepared) {
 	if (Buffer.byteLength(json) > 65536) return null;
 	const parsed = response.safeParse(JSON.parse(json));
 	if (!parsed.success || parsed.data.request !== digest) return null;
