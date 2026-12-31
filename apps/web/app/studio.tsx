@@ -56,6 +56,7 @@ function describe(value: unknown) {
 	);
 }
 function Evidence({
+	flat,
 	project,
 	context,
 	digest,
@@ -71,6 +72,7 @@ function Evidence({
 	candidate?: string;
 	run?: string;
 	name: string;
+	flat?: boolean;
 }) {
 	const [url, set] = useState("");
 	useEffect(() => {
@@ -109,6 +111,9 @@ function Evidence({
 		<strong role="alert">
 			Image unavailable. Refresh and check the revision or restore its bytes.
 		</strong>
+	) : url && flat ? (
+		// biome-ignore lint/performance/noImgElement: Private local evidence
+		<img src={url} alt={name} onError={() => set("failed")} />
 	) : url ? (
 		<details className="proof">
 			<summary>
@@ -308,7 +313,11 @@ export function Studio({
 		} catch (e) {
 			refresh(command);
 			if (action.kind !== "shot" || e instanceof AccessEnded) {
-				fail((e as Error).message);
+				fail(
+					e instanceof TypeError
+						? "Could not confirm the request. Refresh to check saved revisions before retrying."
+						: (e as Error).message,
+				);
 				return;
 			}
 			try {
@@ -397,6 +406,10 @@ export function Studio({
 			},
 		];
 	});
+	const pilot = chosenRoot(
+		steps.filter((x) => scope.includes(x.context)),
+		shots,
+	);
 	const replacements =
 		w?.steps.flatMap((step) => {
 			const next = replacement(step.context);
@@ -982,8 +995,10 @@ export function Studio({
 									Omitted · {omitted.map((x) => x.intent).join(", ") || "none"}
 								</p>
 								<p>
-									Maximum {w?.grant?.cap ?? scope.length * 10} SIM · one attempt
-									each · 10 minutes · no real charges
+									{!w?.grant && scope.length > 1
+										? "Pilot only · maximum 10"
+										: `Maximum ${w?.grant?.cap ?? scope.length * 10}`}{" "}
+									SIM · one attempt each · 10 minutes · no real charges
 								</p>
 								{w && (
 									<details>
@@ -1037,10 +1052,13 @@ export function Studio({
 												Verified images and charges are retained.
 											</p>
 										)}
-										<p>
-											Review is a stopping point. No final selection or creative
-											correction is automatic.
-										</p>
+										<ProductionReview
+											key={w.id}
+											w={w}
+											project={project}
+											shots={shots}
+											save={save}
+										/>
 									</>
 								) : (
 									<>
@@ -1105,13 +1123,17 @@ export function Studio({
 															{
 																kind: "simulate",
 																...approved,
+																pilot: scope.length > 1 ? pilot : undefined,
 																expires: Date.now() + 600000,
 															},
 															"Synthetic grant recorded.",
 														)
 													}
 												>
-													Grant {scope.length * 10} SIM and start
+													{scope.length > 1
+														? "Grant 10 SIM for pilot only · " +
+															who(pilot ?? "")
+														: "Grant 10 SIM and start"}
 												</button>
 											))
 										)}
@@ -1123,5 +1145,580 @@ export function Studio({
 				)}
 			</fieldset>
 		</section>
+	);
+}
+
+function chosenRoot(
+	steps: { context: string; requires: string[] }[],
+	shots: Snapshot["shots"],
+) {
+	const count = (id: string) =>
+		shots.find((x) => x.context === id)?.needs.length ?? 0;
+	return steps
+		.filter((x) => !x.requires.length)
+		.sort((a, b) => count(b.context) - count(a.context))[0]?.context;
+}
+type Step = Workflow["steps"][number];
+type Version = Step["candidates"][number];
+type Operation = Extract<Action, { kind: "production" }>["input"];
+function ProductionReview({
+	project,
+	w,
+	shots,
+	save,
+}: {
+	project: string;
+	w: Workflow;
+	shots: Snapshot["shots"];
+	save: (a: Action, message: string) => Promise<void>;
+}) {
+	const storage = `review/${project}/${w.id}`;
+	const [focus, setFocus] = useState(
+		() =>
+			sessionStorage.getItem(storage) ?? w.grant?.pilot ?? w.steps[0].context,
+	);
+	const step = w.steps.find((x) => x.context === focus) ?? w.steps[0];
+	const shotFor = (x: Step) => shots.find((y) => y.context === x.context);
+	const shot = shotFor(step);
+	const edition = w.edition,
+		grant = w.grant;
+	const kept = w.steps.filter((x) => x.status === "selected").length;
+	const ready =
+		kept > 0 &&
+		w.steps.every(
+			(x) =>
+				x.status === "excluded" ||
+				(x.status === "selected" && shotFor(x)?.ready),
+		);
+	const command = () => ({ key: uid(), run: w.id, version: w.version });
+	const produce = (input: Operation, msg: string) =>
+		save({ kind: "production", ...command(), input }, msg);
+	const choose = (
+		choice: Extract<Action, { kind: "select" }>["choices"][number],
+	) =>
+		save(
+			{ kind: "select", ...command(), choices: [choice] },
+			"Selection recorded. Final approval is separate.",
+		);
+	const plan = w.plan;
+	if (!grant || !plan) return null;
+	return (
+		<section className="production">
+			{grant.pilot && (
+				<p>
+					Only the pilot has spending authority. Style acknowledgement does not
+					select a final.
+				</p>
+			)}
+			{w.style && (
+				<p>
+					Style locked · {short(w.style.candidate)} · {short(w.style.digest)}
+				</p>
+			)}
+			{grant.pilot && w.style && (
+				<button
+					type="button"
+					onClick={() =>
+						save(
+							{
+								kind: "simulate",
+								...command(),
+								contexts: grant.contexts,
+								plan,
+								lock: w.style?.decision,
+								expires: Date.now() + 600000,
+							},
+							"Remaining eligible shots authorized.",
+						)
+					}
+				>
+					Authorize {grant.contexts.length - 1} remaining ·{" "}
+					{grant.contexts.length * 10} SIM cumulative limit · 10 minutes
+				</button>
+			)}
+			<h3>Compare &amp; repair</h3>
+			<label>
+				Review shot
+				<select
+					value={step.context}
+					onChange={(e) => {
+						setFocus(e.target.value);
+						sessionStorage.setItem(storage, e.target.value);
+					}}
+				>
+					{w.steps.map((x, i) => (
+						<option key={x.context} value={x.context}>
+							{i + 1} · {shotFor(x)?.intent ?? x.proposal?.intent} · {x.status}
+						</option>
+					))}
+				</select>
+			</label>
+			<p>
+				{shot?.quote ??
+					"Evidence changed. Review the shot and pin the current inputs."}
+			</p>
+			<CandidatePanel
+				key={step.context}
+				{...{ w, project, step, shot, produce, choose }}
+				storage={`${storage}/${step.context}`}
+			/>
+			<h3>
+				Ordered artwork · {kept} selected ·{" "}
+				{w.steps.filter((x) => x.status === "excluded").length} omitted
+			</h3>
+			<details>
+				<summary>
+					Plan {short(plan)} · manuscript {short(w.source?.revision)}
+				</summary>
+				<p>Approved plan {plan}</p>
+				{w.source && (
+					<>
+						<p>
+							Manuscript revision {w.source.revision} · approval{" "}
+							{w.source.event}
+						</p>
+						<p>SHA-256 {w.source.hash}</p>
+					</>
+				)}
+				{w.style && (
+					<p>
+						Style reference {w.style.candidate} · SHA-256 {w.style.digest} ·
+						decision {w.style.decision}
+					</p>
+				)}
+			</details>
+			<ol>
+				{w.steps.map((x) => {
+					const pick = x.selected;
+					const candidate =
+						pick && "candidate" in pick
+							? x.candidates.find((a) => a.id === pick.candidate)
+							: undefined;
+					return (
+						<li key={x.context}>
+							{shotFor(x)?.intent ?? x.proposal?.intent} ·{" "}
+							{pick && "exclude" in pick
+								? `Omitted · ${pick.reason}`
+								: candidate
+									? "Selected · " +
+										short(candidate.revision) +
+										" · " +
+										candidate.qa.findings.length +
+										" QA findings"
+									: x.status}
+							<details>
+								<summary>Approval evidence</summary>
+								<p>
+									Context {x.context} · manifest {x.manifest}
+								</p>
+								{shotFor(x)?.inputs.map((i) => (
+									<p key={i.revision}>
+										{i.kind} · {i.revision} · approval {i.event}
+									</p>
+								))}
+								{candidate && (
+									<>
+										<p>
+											Candidate {candidate.id} · revision {candidate.revision} ·
+											SHA-256 {candidate.digest}
+										</p>
+										<p>
+											Synthetic QA ·{" "}
+											{candidate.qa.findings
+												.map((f) => f.severity + " · " + f.detail)
+												.join(", ") || "no simulated findings"}{" "}
+											· exception {candidate.waiver ?? "none"}
+										</p>
+									</>
+								)}
+							</details>
+						</li>
+					);
+				})}
+			</ol>
+			<p>
+				Only the listed plan is covered. Other shots remain outside this
+				approval. No publishing or external upload.
+			</p>
+			{w.priorEdition && <p>Earlier approval retained · {w.priorEdition.id}</p>}
+			{edition ? (
+				<>
+					<strong>
+						{edition.manifest
+							? "Archived · verified"
+							: edition.destination
+								? "Approved · archive incomplete"
+								: "Approved · archive pending"}
+					</strong>
+					<p>
+						{
+							Object.keys(edition.verified).filter((k) => k.includes("-final-"))
+								.length
+						}
+						/{kept} finals verified ·{" "}
+						{edition.manifest
+							? `manifest ${edition.manifest}`
+							: "supporting files pending"}
+					</p>
+					{edition.issue && <p role="alert">{edition.issue}</p>}
+					<button
+						type="button"
+						onClick={() =>
+							produce(
+								{
+									kind: "archiveSet",
+									approval: edition.id,
+									expected: edition.digest,
+								},
+								"Archive check finished. Review verification status.",
+							)
+						}
+					>
+						{edition.manifest
+							? "Recheck archive"
+							: edition.destination
+								? "Resume private archive"
+								: "Archive to private local folder"}
+					</button>
+					<button
+						type="button"
+						onClick={() =>
+							produce(
+								{ kind: "reopenSet", approval: edition.id },
+								"Draft reopened. Previous approval retained.",
+							)
+						}
+					>
+						Reopen as successor draft
+					</button>
+				</>
+			) : (
+				<button
+					type="button"
+					className="primary"
+					disabled={
+						!ready || !!grant.pilot || !!w.budget.held || w.budget.frozen
+					}
+					onClick={() =>
+						produce(
+							{ kind: "approveSet", expected: w.reviewDigest },
+							"Final artwork approved. Archive permission is separate.",
+						)
+					}
+				>
+					Approve ordered artwork
+				</button>
+			)}
+		</section>
+	);
+}
+function CandidatePanel({
+	project,
+	w,
+	step,
+	shot,
+	storage,
+	produce,
+	choose,
+}: {
+	project: string;
+	w: Workflow;
+	step: Step;
+	shot?: Snapshot["shots"][number];
+	storage: string;
+	produce: (input: Operation, msg: string) => Promise<void>;
+	choose: (
+		c: Extract<Action, { kind: "select" }>["choices"][number],
+	) => Promise<void>;
+}) {
+	const [id, pick] = useState(() => sessionStorage.getItem(storage));
+	const [zoom, scale] = useState(() => {
+		const z = Number(sessionStorage.getItem(storage + "/zoom"));
+		return z >= 1 && z <= 4 ? z : 1;
+	});
+	const [reason, omit] = useState("");
+	const list = step.candidates;
+	const current = list.find((a) => a.id === id) ?? list.at(-1);
+	const context = step.context;
+	const compare =
+		list.find((a) => a.id === current?.derivative?.parent) ??
+		list.find((a) => a.id !== current?.id);
+	const target = { project, run: w.id, context };
+	const allowed = !!shot?.ready && !w.edition;
+	const base = current && {
+		context,
+		candidate: current.id,
+		digest: current.digest,
+	};
+	return (
+		<>
+			{current && base ? (
+				<>
+					<label>
+						Inspect revision
+						<select
+							value={current.id}
+							onChange={(e) => {
+								pick(e.target.value);
+								sessionStorage.setItem(storage, e.target.value);
+							}}
+						>
+							{list.map((a, i) => (
+								<option key={a.id} value={a.id}>
+									r{i + 1} · {short(a.revision)} · {a.cost} SIM
+								</option>
+							))}
+						</select>
+					</label>
+					<label>
+						Linked zoom · {zoom}×
+						<input
+							type="range"
+							min="1"
+							max="4"
+							step=".5"
+							value={zoom}
+							onChange={(e) => {
+								scale(Number(e.target.value));
+								sessionStorage.setItem(storage + "/zoom", e.target.value);
+							}}
+						/>
+					</label>
+					<div
+						className="pair"
+						onScrollCapture={(e) => {
+							const source = e.target as HTMLElement;
+							for (const p of e.currentTarget.querySelectorAll("figure"))
+								if (p !== source) {
+									p.scrollLeft = source.scrollLeft;
+									p.scrollTop = source.scrollTop;
+								}
+						}}
+					>
+						{[current, ...(compare ? [compare] : [])].map((a) => (
+							<div key={a.id}>
+								<b>
+									{a === current
+										? "Viewing"
+										: a.id === current.derivative?.parent
+											? "Parent"
+											: "Compare"}{" "}
+									· r{list.indexOf(a) + 1}
+								</b>
+								<figure style={{ "--zoom": zoom } as React.CSSProperties}>
+									<Evidence
+										{...target}
+										flat
+										candidate={a.id}
+										digest={a.digest}
+										name={`Revision ${list.indexOf(a) + 1}`}
+									/>
+								</figure>
+								<small>{a.digest}</small>
+							</div>
+						))}
+					</div>
+					{shot?.inputs.map((i) =>
+						i.digest ? (
+							<Evidence
+								key={i.revision}
+								{...target}
+								digest={i.digest}
+								revision={i.revision}
+								name={`Approved ${i.kind} ${short(i.entity)}`}
+							/>
+						) : null,
+					)}
+					<p>
+						Synthetic QA ·{" "}
+						{current.qa.findings.length
+							? "Inspect findings"
+							: "No simulated findings"}
+						. Check identity, composition, spelling and tail placement visually.
+					</p>
+					{current.qa.findings.map((f) => (
+						<p key={f.detail}>
+							{f.severity} · {f.detail}
+						</p>
+					))}
+					{current.derivative && (
+						<p>
+							{current.derivative.layer.speaker} · “
+							{current.derivative.layer.text}” · {current.derivative.changed}{" "}
+							pixels changed · protected pixels verified · mask{" "}
+							{short(current.derivative.mask)}
+						</p>
+					)}
+					{allowed && (
+						<>
+							{w.grant?.pilot === context && !w.style && w.plan && (
+								<button
+									type="button"
+									disabled={!!current.waiver}
+									onClick={() =>
+										produce(
+											{ kind: "lockStyle", ...base, plan: w.plan ?? "" },
+											"Style acknowledged. No batch grant issued.",
+										)
+									}
+								>
+									Acknowledge pilot style only
+								</button>
+							)}
+							<button
+								type="button"
+								disabled={current.qa.findings.some(
+									(f) => f.severity === "blocker",
+								)}
+								onClick={() => choose({ ...base, waiver: current.waiver })}
+							>
+								{current.waiver
+									? "Accept listed concerns and select revision"
+									: "Select this revision"}
+							</button>
+							{step.status !== "excluded" && (
+								<LetterForm
+									key={current.id}
+									current={current}
+									submit={async (layer) => {
+										sessionStorage.removeItem(storage);
+										pick(null);
+										await produce(
+											{ kind: "letter", ...base, layer },
+											"Lettering saved as a new revision. Compare before selecting.",
+										);
+									}}
+								/>
+							)}
+						</>
+					)}
+				</>
+			) : (
+				<p>{step.reason ?? "Waiting for a verified candidate."}</p>
+			)}
+			{!w.edition && (
+				<details>
+					<summary>Omit this shot</summary>
+					<label>
+						Reason for omission
+						<input
+							maxLength={300}
+							value={reason}
+							onChange={(e) => omit(e.target.value)}
+						/>
+					</label>
+					<p>Dependent work may require another review.</p>
+					<button
+						type="button"
+						disabled={!reason.trim()}
+						onClick={() => choose({ context, exclude: true, reason })}
+					>
+						Confirm omission
+					</button>
+				</details>
+			)}
+		</>
+	);
+}
+function LetterForm({
+	current,
+	submit,
+}: {
+	current: Version;
+	submit: (
+		layer: Extract<Operation, { kind: "letter" }>["layer"],
+	) => Promise<void>;
+}) {
+	const [message, type] = useState("");
+	const [error, warn] = useState("");
+	const [layer, edit] = useState(
+		current.derivative?.layer ?? {
+			speaker: "",
+			text: "",
+			italic: false,
+			x: 50,
+			y: 55,
+		},
+	);
+	return (
+		<details>
+			<summary>Correct lettering</summary>
+			<small>
+				Unsaved preview · changes here are discarded when you leave this
+				revision.
+			</small>
+			<label>
+				Chat preview for {short(current.id)}
+				<input
+					value={message}
+					onChange={(e) => type(e.target.value)}
+					placeholder="Letter Mira: Wait!"
+				/>
+			</label>
+			<button
+				type="button"
+				onClick={() => {
+					const m = /^letter ([^:\n]{1,80}): (.{1,36})$/i.exec(message.trim());
+					if (!m?.[1].trim() || !m[2].trim()) {
+						warn(
+							"Specify one speaker and one line for this revision. No action taken.",
+						);
+						return;
+					}
+					warn("");
+					edit({ ...layer, speaker: m[1].trim(), text: m[2].trim() });
+				}}
+			>
+				Preview instruction
+			</button>
+			{error && <p role="alert">{error}</p>}
+			<label>
+				Speaker
+				<input
+					maxLength={80}
+					value={layer.speaker}
+					onChange={(e) => edit({ ...layer, speaker: e.target.value })}
+				/>
+			</label>
+			<label>
+				Balloon text
+				<input
+					maxLength={36}
+					value={layer.text}
+					onChange={(e) => edit({ ...layer, text: e.target.value })}
+				/>
+			</label>
+			{(["x", "y"] as const).map((axis) => (
+				<label key={axis}>
+					Tail {axis} · {layer[axis]}%
+					<input
+						type="range"
+						min={axis === "x" ? 10 : 30}
+						max="90"
+						value={layer[axis]}
+						onChange={(e) => edit({ ...layer, [axis]: Number(e.target.value) })}
+					/>
+				</label>
+			))}
+			<label className="tick">
+				<input
+					type="checkbox"
+					checked={layer.italic}
+					onChange={(e) => edit({ ...layer, italic: e.target.checked })}
+				/>
+				Italic
+			</label>
+			<p>
+				Replace lettering on clean artwork · 0 SIM · no image request. Existing
+				selection stays unchanged.
+			</p>
+			<button
+				type="button"
+				disabled={!!error || !layer.speaker.trim() || !layer.text.trim()}
+				onClick={() => submit(layer)}
+			>
+				Create lettering revision
+			</button>
+		</details>
 	);
 }

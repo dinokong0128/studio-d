@@ -173,3 +173,35 @@
 .planner .studio .proof img {
 	margin: 4px 0;
 }
+.studio .production {
+	overflow-wrap: anywhere;
+	margin-top: 20px;
+	border-top: 1px solid #cad9ce;
+	padding-top: 16px;
+}
+.studio .production h3 {
+	margin-top: 24px;
+}
+.studio .production li {
+	border-bottom: 1px solid #dbe7de;
+	padding: 8px 0;
+}
+.studio .pair {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+	gap: 12px;
+}
+.studio .pair figure {
+	overflow: auto;
+	margin: 8px 0;
+	aspect-ratio: 1;
+	background: #eff4f1;
+}
+.planner .studio .production .pair figure img {
+	display: block;
+	width: calc(100% * var(--zoom));
+	max-width: none;
+}
+.studio .production input[type="range"] {
+	accent-color: #175448;
+}

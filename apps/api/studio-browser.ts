@@ -228,6 +228,63 @@ test("Review a blocked artwork plan and recover the synthetic result", async (t)
 			.waitFor({ timeout: 40000 });
 		await page.locator(".review").evaluate((el) => el.scrollIntoView());
 		await capture("result");
+		await page.getByText("Correct lettering", { exact: true }).click();
+		const preview = page.getByLabel(/Chat preview for/);
+		await preview.fill("fix it");
+		await click("Preview instruction");
+		await page.getByText(/Specify one speaker/).waitFor();
+		assert.equal(await button("Create lettering revision").isDisabled(), true);
+		await preview.fill("Letter Keeper: Light the way!");
+		await click("Preview instruction");
+		assert.equal(
+			await page.getByLabel("Balloon text").inputValue(),
+			"Light the way!",
+		);
+		let letters = 0;
+		await page.route("**/planner", async (route) => {
+			const body = route.request().postDataJSON();
+			if (body.payload?.action?.input?.kind !== "letter")
+				return route.continue();
+			letters++;
+			const response = await route.fetch();
+			assert.equal(response.status(), 200);
+			return route.abort();
+		});
+		await click("Create lettering revision");
+		await page.getByText(/Could not confirm/).waitFor();
+		await page.reload();
+		await page.getByText(/protected pixels verified/).waitFor();
+		assert.equal(letters, 1);
+		await page.unroute("**/planner");
+		await page.getByAltText("Revision 2", { exact: true }).waitFor();
+		await page.getByAltText("Revision 1", { exact: true }).waitFor();
+		await page
+			.locator(".pair")
+			.evaluate((el) => el.scrollIntoView({ block: "center" }));
+		await capture("compare");
+		assert.ok(
+			await room.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+		);
+		await page.getByLabel(/Linked zoom/).focus();
+		await page.keyboard.press("ArrowRight");
+		await page.getByLabel("Inspect revision").selectOption({ index: 0 });
+		await page.reload();
+		await page.getByText("Viewing · r1", { exact: true }).waitFor();
+		assert.equal(await page.getByLabel(/Linked zoom/).inputValue(), "1.5");
+		await page.getByLabel("Inspect revision").selectOption({ index: 1 });
+		await click("Select this revision");
+		await click("Approve ordered artwork");
+		await click("Archive to private local folder");
+		await page
+			.locator(".production")
+			.getByText("Archived · verified")
+			.waitFor();
+		await page.reload();
+		await page.getByText(/1\/1 finals verified/).waitFor();
+		await page
+			.locator(".production strong")
+			.evaluate((el) => el.scrollIntoView({ block: "center" }));
+		await capture("archive");
 
 		// A ready shot has immutable pins. Simulate a readback with a different
 		// reference revision, then let the real stored evidence confirm the save.

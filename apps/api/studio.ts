@@ -1,6 +1,7 @@
 import { randomUUID as uuid } from "node:crypto";
 import { z } from "zod";
 import {
+	productionAction,
 	contexts,
 	knowledge,
 	manuscripts,
@@ -102,7 +103,36 @@ export const studioQuery = z.strictObject({
 			contexts: z.array(id).min(1).max(32),
 		}),
 		z.strictObject({
+			kind: z.literal("production"),
+			...run,
+			input: productionAction,
+		}),
+		z.strictObject({
+			kind: z.literal("select"),
+			...run,
+			choices: z
+				.array(
+					z.union([
+						z.strictObject({
+							context: id,
+							exclude: z.literal(true),
+							reason: z.string().trim().min(1).max(300),
+						}),
+						z.strictObject({
+							context: id,
+							candidate: id,
+							digest: z.string().length(64),
+							waiver: z.string().length(64).optional(),
+						}),
+					]),
+				)
+				.min(1)
+				.max(32),
+		}),
+		z.strictObject({
 			kind: z.literal("simulate"),
+			pilot: id.optional(),
+			lock: id.optional(),
 			...run,
 			plan: z.string().length(64),
 			contexts: z.array(id).min(1).max(32),
