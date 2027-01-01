@@ -336,9 +336,25 @@ test("Review a blocked artwork plan and recover the synthetic result", async (t)
 		await click("Repair Stand-in");
 		await page.getByText("Used by 1 active shot").waitFor();
 		await page.getByText(/A light on the pier · At the railing/).waitFor();
-		await page.getByText("Retire missing identity").focus();
-		await page.keyboard.press("Enter");
-		await button("Confirm retirement of Stand-in").focus();
+		const retire = page.getByText("Retire missing identity");
+		await retire.focus();
+		await retire.press("Enter");
+		const confirm = button("Confirm retirement of Stand-in");
+		await confirm.focus();
+		await page.waitForFunction(
+			() =>
+				document.activeElement?.textContent?.trim() ===
+				"Confirm retirement of Stand-in",
+		);
+		// Let any deferred heading-focus callback finish before relying on
+		// the actual active element, rather than refocusing during keypress.
+		await page.evaluate(
+			() =>
+				new Promise<void>((resolve) =>
+					requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+				),
+		);
+		assert.ok(await confirm.evaluate((el) => el === document.activeElement));
 		await page.keyboard.press("Enter");
 		await page.getByText("Retired identity · Stand-in").waitFor();
 		await page.reload();

@@ -900,6 +900,7 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					await validateSet(tx, r, input.expected);
 					e.destination = destination.id;
 					e.job = key;
+					e.rechecked = {};
 					delete e.issue;
 					delete e.manifest;
 					delete s.archive;
@@ -1089,10 +1090,12 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				approval: e.id,
 				expected: e.digest,
 				prior: e.identities ?? e.verified,
+				verified: e.verified,
 			};
 		});
 		if (!pending) return;
 		const receipts: Record<string, string> = {};
+		let checking: string | undefined;
 		async function checkpoint(issue?: string, manifest?: string) {
 			return transaction(true, async (tx) => {
 				const r = await load(tx, run),
@@ -1100,7 +1103,12 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				if (!e || e.job !== job || e.manifest) return false;
 				if (manifest) await validateSet(tx, r, e.digest);
 				e.identities = { ...pending?.prior, ...receipts };
-				e.verified = receipts;
+				// Keep last successful receipts for unvisited objects, separately
+				// from the immutable identity bindings. A failed check invalidates
+				// that object's receipt until it passes readback again.
+				e.verified = { ...pending?.verified, ...receipts };
+				if (issue && checking) delete e.verified[checking];
+				e.rechecked = { ...receipts };
 				e.issue = issue;
 				e.manifest = manifest;
 				r.state.archive = manifest;
@@ -1109,7 +1117,13 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 					r,
 					job,
 					manifest ? "verified" : issue ? "incomplete" : "progress",
-					{ approval: e.id, receipts, issue, manifest },
+					{
+						approval: e.id,
+						receipts,
+						failed: issue ? checking : undefined,
+						issue,
+						manifest,
+					},
 				);
 				return true;
 			});
@@ -1122,12 +1136,14 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 		try {
 			for (const { entry, bytes } of pending.objects) {
 				if (!(await active())) return;
+				checking = entry.name;
 				receipts[entry.name] = await putVerified(
 					destination,
 					entry,
 					bytes,
 					pending.prior[entry.name],
 				);
+				checking = undefined;
 				if (!(await checkpoint())) return;
 			}
 			const manifest = Buffer.from(
@@ -1150,12 +1166,14 @@ export async function artwork(session: Session, lab: Laboratory = {}) {
 				digest: sha(manifest),
 			};
 			if (!(await active())) return;
+			checking = entry.name;
 			receipts[entry.name] = await putVerified(
 				destination,
 				entry,
 				manifest,
 				pending.prior[entry.name],
 			);
+			checking = undefined;
 			await checkpoint(undefined, entry.digest);
 		} catch {
 			await checkpoint(

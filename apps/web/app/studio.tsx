@@ -216,6 +216,7 @@ export function Studio({
 	const current = useRef(0);
 	const heading = useRef<HTMLHeadingElement>(null);
 	const trigger = useRef<HTMLElement | null>(null);
+	const focusRequest = useRef(0);
 	const request = useCallback(
 		async (action: Action, command?: string) => {
 			const r = await fetch("/planner", {
@@ -284,11 +285,21 @@ export function Studio({
 		return () => clearTimeout(timer);
 	}, [load, polling, busy, panel, error, data]);
 	function open(p: typeof panel) {
-		if (p) trigger.current = document.activeElement as HTMLElement;
+		const before = document.activeElement as HTMLElement;
+		const seq = ++focusRequest.current;
+		if (p) trigger.current = before;
 		focus(p);
 		fail("");
 		tell("");
 		requestAnimationFrame(() => {
+			// Do not restore focus from an older transition or steal it from
+			// someone who has already moved to a newly available control.
+			const active = document.activeElement;
+			if (
+				seq !== focusRequest.current ||
+				(active !== before && active !== document.body)
+			)
+				return;
 			if (!p && trigger.current?.isConnected) trigger.current.focus();
 			else heading.current?.focus();
 		});
@@ -1355,11 +1366,28 @@ function ProductionReview({
 							Object.keys(edition.verified).filter((k) => k.includes("-final-"))
 								.length
 						}
-						/{kept} finals verified ·{" "}
+						/{kept} finals verified at last check ·{" "}
 						{edition.manifest
 							? `manifest ${edition.manifest}`
 							: "supporting files pending"}
 					</p>
+					{!edition.manifest && edition.rechecked && (
+						<p>
+							{
+								Object.keys(edition.rechecked).filter((k) =>
+									k.includes("-final-"),
+								).length
+							}{" "}
+							finals rechecked this attempt; remaining verified receipts are
+							from earlier checks.{" "}
+							{
+								Object.keys(edition.identities ?? edition.verified).filter(
+									(k) => k.includes("-final-"),
+								).length
+							}{" "}
+							finals have bound destination identities.
+						</p>
+					)}
 					{edition.issue && <p role="alert">{edition.issue}</p>}
 					<button
 						type="button"

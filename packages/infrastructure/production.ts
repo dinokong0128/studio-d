@@ -47,6 +47,7 @@ export type Edition = {
 	destination?: string;
 	verified: Record<string, string>;
 	identities?: Record<string, string>;
+	rechecked?: Record<string, string>;
 	issue?: string;
 	manifest?: string;
 };

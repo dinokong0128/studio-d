@@ -69,13 +69,14 @@ test("ten-shot studio: separate pilot, locked batch, exact repair, selection, re
 	});
 	const calls: string[] = [];
 	const files = new Map<string, Buffer>();
+	const replacementIds = new Map<string, string>();
 	let fail = true,
 		active = true;
 	const destination: Destination = {
 		id: "private fixture",
 		async read(key) {
 			const bytes = files.get(key);
-			return bytes ? { id: key, bytes } : null;
+			return bytes ? { id: replacementIds.get(key) ?? key, bytes } : null;
 		},
 		async create(key, bytes) {
 			assert.ok(!files.has(key));
@@ -236,6 +237,36 @@ test("ten-shot studio: separate pilot, locked batch, exact repair, selection, re
 	assert.equal(Object.keys(partial.verified).length, 6);
 	assert.equal(files.size, 7);
 	fail = false;
+	const second = [...files.keys()][1];
+	const savedSecond = files.get(second);
+	assert.ok(savedSecond);
+	const original = Buffer.from(savedSecond);
+	files.set(second, Buffer.from("corrupt"));
+	await act(archive);
+	const tampered = (await read()).state.edition;
+	assert.ok(tampered?.issue && tampered.identities && tampered.rechecked);
+	assert.equal(tampered.manifest, undefined);
+	assert.equal(Object.keys(tampered.identities).length, 6);
+	assert.equal(Object.keys(tampered.verified).length, 5);
+	assert.equal(Object.keys(tampered.rechecked).length, 1);
+	assert.equal(tampered.verified[second], undefined);
+	assert.equal(files.size, 7);
+	files.delete(second);
+	await act(archive);
+	const missing = (await read()).state.edition;
+	assert.ok(missing?.identities);
+	assert.equal(missing.verified[second], undefined);
+	assert.equal(missing.identities[second], second);
+	assert.equal(files.has(second), false);
+	files.set(second, original);
+	replacementIds.set(second, "different-destination-identity");
+	await act(archive);
+	const replaced = (await read()).state.edition;
+	assert.ok(replaced?.issue && replaced.identities);
+	assert.equal(replaced.verified[second], undefined);
+	assert.equal(replaced.identities[second], second);
+	assert.equal(files.size, 7);
+	replacementIds.delete(second);
 	await act(archive);
 	const completed = await read();
 	assert.ok(completed.state.edition?.manifest);
