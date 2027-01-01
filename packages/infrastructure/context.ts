@@ -299,6 +299,13 @@ export async function contexts(
  values(${tenant},${project},${id},${actor},${m.shot.continuity},${m.shot.unit},${m.shot.moment},${m.source.revision},${m.source.event},${JSON.stringify(m)}::text::jsonb,${seal({ tenant, project, id, actor, manifest: m })})`;
 		return result;
 	}
+	async function latest(unit: string, revision: string, shot: string) {
+		const [row] = await tx<{ id: string }[]>`select id from shot_attempt
+ where tenant_id=${tenant} and project_id=${project} and actor_id=${actor}
+ and unit_id=${unit} and revision_id=${revision} and manifest#>>'{shot,id}'=${shot}
+ order by created_at desc,id limit 1`;
+		return row?.id ?? null;
+	}
 	async function history(id: string): Promise<Manifest> {
 		const [row] =
 			await tx`select actor_id,manifest,digest from shot_attempt where tenant_id=${tenant} and project_id=${project} and id=${id}`;
@@ -379,5 +386,5 @@ export async function contexts(
     or manifest @> ${JSON.stringify({ inputs: [{ evidence: [{ revision: pin }] }] })}::text::jsonb) order by id`;
 		return rows.map((x) => String(x.id));
 	}
-	return { resolve, queue, history, recheck, reviewSource, affected };
+	return { resolve, queue, latest, history, recheck, reviewSource, affected };
 }

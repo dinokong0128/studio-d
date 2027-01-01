@@ -1,9 +1,11 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID as uuid } from "node:crypto";
 import { tideglass } from "../../packages/infrastructure/tideglass.ts";
 import { sample } from "../../packages/infrastructure/artwork-simulation.ts";
-import { sha } from "@studio/infrastructure";
+import { contexts, sha } from "@studio/infrastructure";
 import { artwork } from "../../packages/infrastructure/artwork.ts";
 import { server } from "./server.ts";
 
@@ -17,8 +19,25 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 	);
 	let active = true;
 	const calls: string[] = [];
+	let intervene: (() => Promise<void>) | undefined;
 	const service = await artwork(
-		{ scope: s, setup, root, active: () => active },
+		{
+			scope: s,
+			async setup(tx) {
+				await setup(tx);
+				if (
+					intervene &&
+					(await tx`show transaction_read_only`)[0].transaction_read_only ===
+						"off"
+				) {
+					const runOnce = intervene;
+					intervene = undefined;
+					await runOnce();
+				}
+			},
+			root,
+			active: () => active,
+		},
 		{
 			async checkpoint(phase, id) {
 				if (phase === "submit") calls.push(id);
@@ -78,7 +97,15 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 			profile(style, "Ink", { type: "style", direction: "black ink" }),
 		);
 		await send(profile(output, "Tile", { type: "output", size: 512 }));
+		// Header-only uploads must not fill a placeholder or create a revision.
 		await send(profile(identity, "Keeper", { type: "reference" }));
+		await send(
+			profile(identity, "Keeper", {
+				type: "reference",
+				png: image.subarray(0, 33).toString("base64"),
+			}),
+			409,
+		);
 		const pilot = uuid(),
 			badge = sample(32, "deac34");
 		await send(
@@ -140,13 +167,49 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 			{ type: "style", direction: "sepia" },
 			pins[0],
 		);
-		const start = await send({
+		// Change only the bytes after the API snapshot (and any replan preview),
+		// just before the workflow acquires its write lock. No epoch changes.
+		async function drift(action: object) {
+			const path = join(root, s.tenant, s.project, sha(badge));
+			const prior = (await read()).workflow;
+			intervene = () => writeFile(path, image);
+			try {
+				await send(action, 409);
+				assert.equal(intervene, undefined);
+			} finally {
+				intervene = undefined;
+				await writeFile(path, badge);
+			}
+			assert.deepEqual((await read()).workflow, prior);
+			assert.deepEqual(calls, []);
+			if (prior) assert.equal(prior.budget.held + prior.budget.spent, 0);
+		}
+		const begin = {
 			kind: "start",
 			key: uuid(),
 			steps: [
 				{ context: saved.context, route: "compact", requires: [], omit: [] },
 			],
-		});
+		};
+		await drift(begin);
+		// A competing tab can pin the same bytes under a different context
+		// without changing the project epoch. Only the newest pin may start.
+		const newest = uuid();
+		intervene = () =>
+			run(s, async (tx) => {
+				const ctx = await contexts(tx, s, root);
+				assert.ok(
+					(await ctx.queue(newest, (await ctx.history(saved.context)).shot))
+						.manifest,
+				);
+			});
+		await send(begin, 409);
+		assert.equal(intervene, undefined);
+		assert.equal((await read()).workflow, null);
+		assert.deepEqual(calls, []);
+		begin.steps[0].context = newest;
+		const start = await send(begin);
+		assert.deepEqual(await send(begin), start);
 		await service.next();
 		const first = (await read()).workflow;
 		const approve = (w: typeof first) => ({
@@ -164,7 +227,7 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 		assert.ok(changed.changes.includes("style version changed"));
 		assert.equal(changed.inputs[0].revision, pins[0]);
 		let updated = await pin();
-		await send({
+		const scopeChange = {
 			kind: "scope",
 			key: uuid(),
 			run: start.run,
@@ -172,7 +235,9 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 			steps: [
 				{ context: updated.context, route: "compact", requires: [], omit: [] },
 			],
-		});
+		};
+		await drift(scopeChange);
+		await send(scopeChange);
 		await service.next();
 		const second = (await read()).workflow;
 		const approval = approve(second);
@@ -222,16 +287,21 @@ test("repair an identity, isolate stale style, and submit only the exact grant",
 		assert.deepEqual(calls, []);
 		assert.equal(blocked.budget.spent + blocked.budget.held, 0);
 		updated = await pin();
-		const replan = () =>
-			submit({
-				kind: "replan",
-				key: uuid(),
-				run: start.run,
-				version: blocked.version,
-				replacements: [{ context: earlier, next: updated.context }],
-			});
-		const contenders = await Promise.all([replan(), replan()]);
+		const replan = {
+			kind: "replan",
+			key: uuid(),
+			run: start.run,
+			version: blocked.version,
+			replacements: [{ context: earlier, next: updated.context }],
+		};
+		await drift(replan);
+		const competing = [replan, { ...replan, key: uuid() }];
+		const contenders = await Promise.all(competing.map(submit));
 		assert.deepEqual(contenders.map((r) => r.statusCode).sort(), [200, 409]);
+		const winner = contenders.findIndex((r) => r.statusCode === 200);
+		// Retrying after a lost response returns the first receipt even though
+		// that step is no longer blocked.
+		assert.deepEqual(await send(competing[winner]), contenders[winner].json());
 		const fresh = (await read()).workflow;
 		assert.equal(fresh.version, blocked.version + 1);
 		assert.equal(fresh.steps[0].context, updated.context);

@@ -4,6 +4,7 @@ import type { artwork } from "@studio/infrastructure";
 import { author } from "./author.ts";
 import type { AuthorCommand } from "@studio/contracts";
 import {
+	seal,
 	archiveLimit,
 	archiveSize,
 	client,
@@ -77,7 +78,13 @@ export function planning(g: Grant, project: string) {
 			if (g.source !== "local" || !service || !root) throw new Denied();
 			const a = q.action;
 			try {
-				if (a.kind === "profile" || a.kind === "shot" || a.kind === "pin") {
+				if (
+					a.kind === "retire" ||
+					a.kind === "replaceReference" ||
+					a.kind === "profile" ||
+					a.kind === "shot" ||
+					a.kind === "pin"
+				) {
 					// studio() locks the project through contexts(..., true) before
 					// checking shot identity and the parent revision of a profile.
 					await run(true, (tx) => studio(tx, scope, c, root, q));
@@ -92,42 +99,16 @@ export function planning(g: Grant, project: string) {
 						...data,
 						workflow: data.run ? await summary(service, data.run) : null,
 					};
-				// This snapshot filters proposal inputs only. It cannot authorize
-				// dispatch. Approval and grant each check fresh previews, and
-				// replan checks both workflow version and project epoch on write.
-				if (a.kind === "scope" || a.kind === "start") {
-					const seen = new Set<string>();
-					for (const x of a.steps) {
-						const shot = data.shots.find((y) => y.context === x.context);
-						if (
-							!shot?.ready ||
-							seen.has(shot.id) ||
-							(!shot.compact && x.route === "compact")
-						)
-							throw new PlannerConflict();
-						seen.add(shot.id);
-					}
-				}
+				// Shot readiness is checked after receipt lookup inside the locked
+				// workflow command. This snapshot only binds the requested chapter.
 				if (a.kind === "start")
 					return await service.startStudio(a.key, q.revision, q.event, a.steps);
-				if (a.run !== data.run) throw new PlannerConflict();
-				if (a.kind === "replan") {
-					// The Studio may refresh blocked, unsubmitted work only. Paid outcomes
-					// and uncertain receipts remain with the existing recovery workflow.
-					const current = await service.inspect(a.run);
-					for (const { context, next } of a.replacements) {
-						const x = current.state.steps.find(
-							(step) => step.context === context,
-						);
-						if (
-							x?.status !== "blocked" ||
-							x.attempts.length ||
-							!data.shots.some((y) => y.ready && y.context === next)
-						)
-							throw new PlannerConflict();
-					}
-				}
+				// Legacy runs do not require the Studio approval and readiness gates.
+				// Never let a Studio command inherit those looser rules.
+				if (a.run !== data.run || !data.studioRun) throw new PlannerConflict();
 				const { key, run: target, version, ...command } = a;
+				if (a.kind === "production")
+					return await service.production(key, target, version, a.input);
 				if (a.kind === "simulate" && a.expires > Date.now() + 610000)
 					throw new PlannerConflict();
 				return await service.control(
@@ -142,7 +123,9 @@ export function planning(g: Grant, project: string) {
 									contexts: a.contexts,
 									expires: a.expires,
 									currency: "SIM",
-									cap: a.contexts.length * 10,
+									cap: a.pilot ? 10 : a.contexts.length * 10,
+									...(a.pilot ? { pilot: a.pilot } : {}),
+									...(a.lock ? { lock: a.lock } : {}),
 									attempts: 1,
 									corrections: 0,
 								},
@@ -207,6 +190,22 @@ export function planning(g: Grant, project: string) {
  join parents on parents.parent_id=u.id left join approved e on e.artifact_id=u.plan_id
  left join lateral(select body from revision where artifact_id=u.plan_id order by revision_no desc limit 1)d on true
  where u.continuity_id=${c} and u.archived_at is null order by title,u.id`;
+				if (g.source === "local" && g.service && page.items.length) {
+					const statuses = await tx`select u.id, case
+ when r.state#>>'{edition,manifest}' is not null then 'Archived · verified'
+ when r.state#>>'{edition,destination}' is not null then 'Approved · archive incomplete'
+ when r.state ? 'edition' then 'Approved · archive pending'
+ when exists (select from jsonb_array_elements(r.state->'steps') x where x->>'status' in ('blocked','unknown')) then 'Blocked · check evidence'
+ when exists (select from jsonb_array_elements(r.state->'steps') x where x->>'status' in ('selected','review','excluded')) then 'Needs review'
+ else 'Active' end as label
+ from story_unit u join effective_revision m on m.artifact_id=u.manuscript_id and m.decision='approve'
+ join artwork_run r on r.revision_id=m.revision_id and r.event_id=m.event_id and r.state->>'studio'='true'
+ where u.id=any(${page.items.map((i) => i.id)}::uuid[])`;
+					for (const item of page.items) {
+						const status = statuses.find((a) => a.id === item.id);
+						if (status) item.art = String(status.label);
+					}
+				}
 				return board.parse({
 					...page,
 					project,
@@ -302,11 +301,16 @@ export function planning(g: Grant, project: string) {
 }
 
 async function summary(service: NonNullable<Grant["service"]>, id: string) {
-	const { version, state, budget } = await service.inspect(id);
+	const { version, state, budget, reviewDigest } = await service.inspect(id);
 	return {
 		id,
 		version,
 		budget,
+		reviewDigest,
+		source: state.source,
+		style: state.style,
+		edition: state.edition,
+		priorEdition: state.priorEdition,
 		plan: state.plan,
 		control: state.control,
 		approval: state.approval,
@@ -321,6 +325,21 @@ async function summary(service: NonNullable<Grant["service"]>, id: string) {
 			route: x.route,
 			manifest: x.manifest,
 			proposal: x.proposal,
+			selected: x.selected,
+			candidates: x.attempts.flatMap((a) =>
+				a.status === "verified" && !a.invalidated && a.candidate && a.qa
+					? [
+							{
+								...a.candidate,
+								attempt: a.id,
+								qa: a.qa,
+								waiver: a.qa.findings.length ? seal(a.qa) : undefined,
+								cost: a.actual,
+								derivative: a.derivative,
+							},
+						]
+					: [],
+			),
 			candidate: x.attempts.find((a) => a.status === "verified")?.candidate,
 		})),
 	};

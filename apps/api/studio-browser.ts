@@ -228,6 +228,63 @@ test("Review a blocked artwork plan and recover the synthetic result", async (t)
 			.waitFor({ timeout: 40000 });
 		await page.locator(".review").evaluate((el) => el.scrollIntoView());
 		await capture("result");
+		await page.getByText("Correct lettering", { exact: true }).click();
+		const preview = page.getByLabel(/Chat preview for/);
+		await preview.fill("fix it");
+		await click("Preview instruction");
+		await page.getByText(/Specify one speaker/).waitFor();
+		assert.equal(await button("Create lettering revision").isDisabled(), true);
+		await preview.fill("Letter Keeper: Light the way!");
+		await click("Preview instruction");
+		assert.equal(
+			await page.getByLabel("Balloon text").inputValue(),
+			"Light the way!",
+		);
+		let letters = 0;
+		await page.route("**/planner", async (route) => {
+			const body = route.request().postDataJSON();
+			if (body.payload?.action?.input?.kind !== "letter")
+				return route.continue();
+			letters++;
+			const response = await route.fetch();
+			assert.equal(response.status(), 200);
+			return route.abort();
+		});
+		await click("Create lettering revision");
+		await page.getByText(/Could not confirm/).waitFor();
+		await page.reload();
+		await page.getByText(/protected pixels verified/).waitFor();
+		assert.equal(letters, 1);
+		await page.unroute("**/planner");
+		await page.getByAltText("Revision 2", { exact: true }).waitFor();
+		await page.getByAltText("Revision 1", { exact: true }).waitFor();
+		await page
+			.locator(".pair")
+			.evaluate((el) => el.scrollIntoView({ block: "center" }));
+		await capture("compare");
+		assert.ok(
+			await room.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+		);
+		await page.getByLabel(/Linked zoom/).focus();
+		await page.keyboard.press("ArrowRight");
+		await page.getByLabel("Inspect revision").selectOption({ index: 0 });
+		await page.reload();
+		await page.getByText("Viewing · r1", { exact: true }).waitFor();
+		assert.equal(await page.getByLabel(/Linked zoom/).inputValue(), "1.5");
+		await page.getByLabel("Inspect revision").selectOption({ index: 1 });
+		await click("Select this revision");
+		await click("Approve ordered artwork");
+		await click("Archive to private local folder");
+		await page
+			.locator(".production")
+			.getByText("Archived · verified")
+			.waitFor();
+		await page.reload();
+		await page.getByText(/1\/1 finals verified/).waitFor();
+		await page
+			.locator(".production strong")
+			.evaluate((el) => el.scrollIntoView({ block: "center" }));
+		await capture("archive");
 
 		// A ready shot has immutable pins. Simulate a readback with a different
 		// reference revision, then let the real stored evidence confirm the save.
@@ -266,6 +323,59 @@ test("Review a blocked artwork plan and recover the synthetic result", async (t)
 		await click("Approve shot requirements");
 		await page.getByText(/Shot already saved/).waitFor();
 		await page.getByText("Shot plan · 2 of 2 current").waitFor();
+		await page.unroute("**/planner");
+
+		// Retiring an empty identity is a deliberate, separate owner decision.
+		await click("+ New reference");
+		await page.getByLabel("Profile name").fill("Stand-in");
+		await click("Save profile");
+		await click("Add shot");
+		await intent.fill("At the railing");
+		await page.getByLabel(/Stand-in · missing/).check();
+		await click("Approve shot requirements");
+		await click("Repair Stand-in");
+		await page.getByText("Used by 1 active shot").waitFor();
+		await page.getByText(/A light on the pier · At the railing/).waitFor();
+		const retire = page.getByText("Retire missing identity");
+		await retire.focus();
+		await retire.press("Enter");
+		const confirm = button("Confirm retirement of Stand-in");
+		await confirm.focus();
+		await page.waitForFunction(
+			() =>
+				document.activeElement?.textContent?.trim() ===
+				"Confirm retirement of Stand-in",
+		);
+		// Let any deferred heading-focus callback finish before relying on
+		// the actual active element, rather than refocusing during keypress.
+		await page.evaluate(
+			() =>
+				new Promise<void>((resolve) =>
+					requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+				),
+		);
+		assert.ok(await confirm.evaluate((el) => el === document.activeElement));
+		await page.keyboard.press("Enter");
+		await page.getByText("Retired identity · Stand-in").waitFor();
+		await page.reload();
+		await page.getByText("Retired identity · Stand-in").waitFor();
+		assert.equal(await button("Stand-in · missing").count(), 0);
+		await click("Add shot");
+		await intent.waitFor();
+		assert.equal(await page.getByLabel(/Stand-in · missing/).count(), 0);
+		await click("← Return to plan");
+		const select = page.getByLabel("Replace Stand-in in this shot");
+		await select.selectOption({ label: "Keeper · v1" });
+		assert.ok(
+			await room.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+		);
+		await select.evaluate((el) => el.scrollIntoView({ block: "center" }));
+		await capture("replacement");
+		await click("Approve replacement");
+		await click("Pin reviewed evidence");
+		await page.getByText("Shot plan · 3 of 3 current").waitFor();
+		await page.getByText(/7 SIM spent/).waitFor();
+		await page.getByAltText("Synthetic candidate", { exact: true }).waitFor();
 	} catch (e) {
 		await capture("failure");
 		console.error((await page.locator("body").innerText()).slice(-1100));

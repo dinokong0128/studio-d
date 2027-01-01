@@ -7,6 +7,7 @@
 		"@studio/config": "workspace:*",
 		"drizzle-orm": "0.45.4",
 		"postgres": "^3.4.7",
+		"sharp": "0.35.6",
 		"zod": "^4"
 	},
 	"devDependencies": {

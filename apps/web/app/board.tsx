@@ -1,6 +1,11 @@
 "use client";
 import { useCallback, useEffect, useState, useRef } from "react";
-import type { Board, Query, Workspace } from "@studio/contracts";
+import {
+	query,
+	type Board,
+	type Query,
+	type Workspace,
+} from "@studio/contracts";
 import { boardClient, unconfirmed } from "./board-client.ts";
 import { ChapterEditor } from "./author.tsx";
 import "./board.css";
@@ -111,6 +116,37 @@ export default function Planner({
 		limit: 5,
 	});
 	const [editing, setEditing] = useState<{ unit?: string }>();
+	// Only restore presentation state for an authorized project with an open Studio.
+	const restored = useRef(false);
+	useEffect(() => {
+		if (restored.current) return;
+		restored.current = true;
+		try {
+			const saved = query.safeParse(
+				JSON.parse(sessionStorage.getItem("studio-board") ?? "null"),
+			);
+			if (
+				saved.success &&
+				projects.some((p) => p.author && p.project === saved.data.project) &&
+				sessionStorage.getItem("studio/" + saved.data.project)
+			)
+				setQ(saved.data);
+		} catch {
+			sessionStorage.removeItem("studio-board");
+		}
+	}, [projects]);
+	useEffect(() => {
+		if (editing?.unit)
+			sessionStorage.setItem(
+				"studio-board",
+				JSON.stringify({
+					project: q.project,
+					axis: q.axis,
+					limit: q.limit,
+					filters: q.filters,
+				}),
+			);
+	}, [editing, q]);
 	useEffect(() => {
 		const unit = sessionStorage.getItem(`studio/${q.project}`);
 		if (unit) setEditing({ unit });
@@ -257,6 +293,17 @@ export default function Planner({
 					</span>
 				</div>
 				<div className="links">
+					{canEdit && b && row.manuscript_revision && (
+						<button
+							type="button"
+							onClick={() => {
+								sessionStorage.setItem(`studio/${q.project}`, row.id);
+								setEditing({ unit: row.id });
+							}}
+						>
+							Review artwork
+						</button>
+					)}
 					{canEdit && b && (
 						<button type="button" onClick={() => setEditing({ unit: row.id })}>
 							Edit chapter

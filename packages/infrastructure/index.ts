@@ -27,6 +27,8 @@ export { knowledge } from "./knowledge.ts";
 export { contexts, shotRequirements, type Shot } from "./context.ts";
 export { importFile, locate, parseText } from "./imports.ts";
 export type { artwork } from "./artwork.ts";
+export { decodePng } from "./media.ts";
 export { image, supportsReview } from "./offline-provider.ts";
 export { blobs, seal, sha } from "./blobs.ts";
 export { archiveLimit, archiveSize } from "./portable.ts";
+export {productionAction} from "./production.ts";

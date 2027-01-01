@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID as uuid } from "node:crypto";
 import test from "node:test";
+import { providerFixture } from "./provider-fixture.ts";
+import { sample } from "./artwork-simulation.ts";
+import sharp from "sharp";
 import { sha } from "./blobs.ts";
 import {
 	FakeAdapter,
@@ -308,4 +311,124 @@ test("aggregate bytes, dimensions and unsupported output are distinct gates", ()
 	});
 	input.references.pop();
 	assert.equal(simulate(task, input).status, "proposal");
+});
+
+test("offline provider serializes exact base, role order, mask and one image, with no live access", async () => {
+	const { task, input } = fixture(2);
+	task.work = {
+		role: "renderer",
+		operation: "renderImage",
+		schema: "preview/1",
+	};
+	await assert.rejects(providerFixture(task, input), /size/);
+	input.output.width = input.output.height = 1024;
+	const base = sample(1024, "456789"),
+		next = sample(1024, "123456");
+	const mask = await sharp(
+		Buffer.alloc(1024 * 1024 * 4).fill(255, 0, 1024 * 512 * 4),
+		{ raw: { width: 1024, height: 1024, channels: 4 } },
+	)
+		.png()
+		.toBuffer();
+	const correction = {
+		base: { bytes: base, digest: sha(base) },
+		mask: { bytes: mask, digest: sha(mask) },
+	};
+	const image = await providerFixture(task, input, correction);
+	assert.equal(image.live, false);
+	assert.equal(image.path, "/v1/images/edits");
+	const form = image.body();
+	assert.ok(form instanceof FormData);
+	const read = async (part: FormDataEntryValue | null) => {
+		assert.ok(part instanceof Blob);
+		return Buffer.from(await part.arrayBuffer());
+	};
+	assert.deepEqual(await Promise.all(form.getAll("image[]").map(read)), [
+		base,
+		bytes,
+		bytes,
+	]);
+	assert.deepEqual(await read(form.get("mask")), mask);
+	assert.equal(form.get("n"), "1");
+	assert.equal(
+		JSON.parse(String(form.get("prompt"))).references[0].entity,
+		input.references[0].entity,
+	);
+	const request = image.fingerprint;
+	const usage = { input_tokens: 50, output_tokens: 40 };
+	const reply = { data: [{ b64_json: next.toString("base64") }], usage };
+	assert.equal((await image.read({ request, reply })).status, "needs-review");
+	assert.equal((await image.read({ request, reply: {} })).status, "unknown");
+	assert.equal(
+		(await image.read({ request, reply: { ...reply, data: [] } })).status,
+		"blocked",
+	);
+	await assert.rejects(image.read({ request: sha("other"), reply }));
+	await assert.rejects(
+		providerFixture(task, input, { ...correction, mask: correction.base }),
+		/mask/,
+	);
+	input.references = [];
+	const generation = await providerFixture(task, input);
+	assert.equal(generation.path, "/v1/images/generations");
+	assert.equal(JSON.parse(String(generation.body())).output_format, "png");
+});
+test("structured fixture binds citations, independent candidate bytes and refusal", async () => {
+	const { task, input } = fixture();
+	for (const review of [false, true]) {
+		if (review) {
+			task.work = {
+				role: "reviewer",
+				operation: "inspectImage",
+				schema: "vision/1",
+				candidate: { id: uuid(), revision: uuid(), digest },
+			};
+			input.candidateBytes = bytes;
+		}
+		const adapter = await providerFixture(task, input);
+		const body = JSON.parse(String(adapter.body()));
+		assert.equal(body.store, false);
+		assert.equal(body.text.format.strict, true);
+		assert.equal(body.input[0].content.length, review ? 3 : 2);
+		assert.equal(
+			body.input[0].content.at(-1).image_url,
+			"data:image/png;base64," + bytes.toString("base64"),
+		);
+		const proposal = simulate(task, input);
+		assert.equal(proposal.status, "proposal");
+		const receive = (content: unknown) =>
+			adapter.read({
+				request: adapter.fingerprint,
+				reply: {
+					status: "completed",
+					usage: { input_tokens: 1, output_tokens: 1 },
+					output: [{ type: "message", content: [content] }],
+				},
+			});
+		assert.equal(
+			(
+				await receive({
+					type: "output_text",
+					text: JSON.stringify(proposal.output),
+				})
+			).status,
+			"proposal",
+		);
+		assert.equal(
+			(
+				await receive({
+					type: "output_text",
+					text: JSON.stringify(proposal.output).replaceAll(
+						input.sources[0].span,
+						uuid(),
+					),
+				})
+			).status,
+			"blocked",
+		);
+		assert.equal(
+			(await receive({ type: "refusal", refusal: "No" })).status,
+			"blocked",
+		);
+	}
 });
