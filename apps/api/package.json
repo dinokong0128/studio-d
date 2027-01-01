@@ -8,7 +8,7 @@
     "@studio/contracts": "workspace:*",
     "@studio/infrastructure": "workspace:*",
     "fastify": "^5",
-    "fastify-type-provider-zod": "^6"
+    "fastify-type-provider-zod": "^7"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json"
